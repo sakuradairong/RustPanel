@@ -60,6 +60,22 @@ impl RunnerPolicy {
             ))
         }
     }
+    /// Fixed read-only systemctl show; uses the separately allowed status executable.
+    pub(crate) fn prepare_observe(&self, unit: &str) -> Result<PreparedCommand, ProtocolError> {
+        let request = OperationRequest::new(
+            "observe".into(),
+            1,
+            Action::Systemctl {
+                verb: SystemctlVerb::Status,
+                unit: Some(unit.into()),
+            },
+        );
+        let mut prepared = self.prepare(&request)?;
+        prepared.args = vec!["show".into(), "--no-pager".into(),
+            "--property=Id,LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,FragmentPath,UnitFileState,NeedDaemonReload".into(),
+            "--".into(), unit.into()];
+        Ok(prepared)
+    }
     pub(crate) fn prepare(
         &self,
         request: &OperationRequest,

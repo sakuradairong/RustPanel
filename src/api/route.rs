@@ -164,6 +164,18 @@ pub fn v1() -> actix_web::Scope {
                     .service(web::resource("/users/{id}/reset-password").route(web::post().to(v1::admin::reset_password)))
             )
             .service(
+                web::scope("/changes")
+                    .service(web::resource("/preview").route(web::post().to(v1::changes::preview)))
+                    .service(web::resource("/apply").route(web::post().to(v1::changes::apply)))
+                    .service(web::resource("/{id}").route(web::get().to(v1::changes::get_change)))
+            )
+            .service(
+                web::scope("/jobs")
+                    .service(web::resource("/{id}").route(web::get().to(v1::changes::get_job)))
+                    .service(web::resource("/{id}/reconcile").route(web::post().to(v1::changes::reconcile)))
+                    .service(web::resource("/{id}/cancel").route(web::post().to(v1::changes::cancel)))
+            )
+            .service(
                 web::scope("/service")
                     .service(web::resource("/list").route(web::get().to(v1::service::list_services)))
                     .service(web::resource("/{name}/start").route(web::post().to(v1::service::start_service)))

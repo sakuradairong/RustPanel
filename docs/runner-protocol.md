@@ -1,6 +1,6 @@
 # Runner V1：协议、持久证据与部署边界
 
-CP0 切片 #1（RP-07/09）提供同 crate 的 Linux binary `rp-runner`，以及 `privileged::protocol::HostOperations` 的 socket 客户端 `privileged::socket::RunnerClient`。切片 #2 将面板 firewall/service 的 `execute`、`execute_audited` 统一接入 `privileged::dispatch`，保留 SQLite 审计 intent/outbox 和认证授权门禁；其余未迁移入口在 runner 模式关闭。详见 [94 项路由审计](runner-route-audit.md)。代码/测试存在不代表 Ubuntu 24.04 VM DoD、完整 CP0 或生产准入完成。
+CP0 切片 #1（RP-07/09）提供同 crate 的 Linux binary `rp-runner`，以及 `privileged::protocol::HostOperations` 的 socket 客户端 `privileged::socket::RunnerClient`。切片 #2 将面板 firewall/service 的 `execute`、`execute_audited` 统一接入 `privileged::dispatch`，保留 SQLite 审计 intent/outbox 和认证授权门禁；其余未迁移入口在 runner 模式关闭。详见 [路由审计](runner-route-audit.md)。代码/测试存在不代表 Ubuntu 24.04 VM DoD、完整 CP0 或生产准入完成。
 
 ## 协议与身份
 
@@ -61,7 +61,7 @@ cargo build --locked --bin rp-runner
 | `RP_RUNNER_REQUIRED` | `1`/`true` 强制 socket；`0`/`false` 或未设置仅允许在未配置 socket 时进入 Local 兼容模式；其他值为配置错误 |
 | `RP_RUNNER_SOCKET` | 存在即启用 socket 模式（即使 REQUIRED=0）；必须绝对路径，空字符串或相对路径拒绝，不回退 |
 | `RP_RUNNER_UID` | 客户端预期的 runner `SO_PEERCRED` UID，默认 0；只有显式的本地无特权测试/安装才覆盖 |
-| `RP_RUNNER_GENERATION` | 正整数，默认 1；当前为安装 epoch，写入 request hash 和审计 params；不得因通信失败自动递增；#3 Jobs 再实现资源租约分配 |
+| `RP_RUNNER_GENERATION` | 正整数，默认 1；旧兼容入口使用的安装 epoch；Jobs 独立按控制库租约和 runner 高水位分配，不因通信失败重派发 |
 
 UID/generation 仅在 socket 模式解析。面板进程环境应由安装者固定，修改后重启；不提供 HTTP 切换。runner policy 与 journal 的根权限来源独立于这些面板配置，actor_id 只写控制库审计、不传给 runner 授权。没有任何请求指定 shell、可执行路径、环境或自由 argv 的协议能力。
 
@@ -90,3 +90,48 @@ UID/generation 仅在 socket 模式解析。面板进程环境应由安装者固
 [runner unit](../deploy/rp-runner.service.example) 使用 root EUID、rustpanel GID；systemd 创建 `/run/rustpanel-runner` 为 root:rustpanel 0750，runner 创建 socket 为 root:rustpanel **0660**，panel 对父目录无写权限。journal 父目录及实际 journal 为 root-only。policy 中 `allowed_uids` 必须替换为真实安装 UID，默认示例只授权一个服务的 status；没有默认防火墙写许可。模板空 capability 集与 status-only policy 对齐；启用 firewall 需要 watchdog、显式动作/resource allowlist、按真实命令评估 CAP_NET_ADMIN 和 hardening，而不是直接放宽所有限制。
 
 **待 Ubuntu 24.04 原生 VM 实测**：`systemd-analyze verify/security`；跨 UID/GID socket 连通、0660/父目录不可写、错误 UID/unit/rule 被拒；panel 不在 docker 组且所有可达 Docker socket 的直接访问失败；runner policy/journal 对 panel 不可写；NoNewPrivileges/ProtectSystem/ReadWritePaths 对实际命令有效；真实 systemd/firewall 动作与业务健康；SIGTERM 排空、外部子进程核对、断电/磁盘满与人工 reconcile。模板语法检查或本地 fixture 测试都不替代这些验收。
+
+## 切片 #3：checked systemd、Changes/Jobs 与恢复
+
+新增 `009_changes_jobs`，控制库期望版本 **9**；001–008 保持原字节和 checksum。runner journal 的存储格式仍为 V1，与控制库完全独立。本切片只处理 canonical `.service` 的 start/stop/restart，unit 必须已经由 root policy 的 `known_units` / `resources` 接管。要启用某个写动作，policy 必须同时允许该 `systemctl.start/stop/restart` 和 `systemctl.status`，各自指向安装者审核的绝对 systemctl 路径；默认 status-only 示例不会自动增加写权限。
+
+V1 新增严格的 **checked-systemd 扩展**，不改变既有无扩展请求的 wire/hash 或旧 journal 重放结果：
+
+- `observe_unit { unit }`：runner 使用 status 策略指定的可执行文件，以固定 `show --no-pager --property=Id,LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,FragmentPath,UnitFileState,NeedDaemonReload -- <unit>` 读取属性，最多 5 秒 / 4096 bytes。规范名称、loaded 和无 pending daemon-reload 是前提；state 字段另限 64 个字母数字/连字符。只读观察不 accept、不写 journal、不推进 generation，允许在 Unknown 后观察，但不能据此解锁。
+- `OperationRequest.expected_revision`：仅对上述三个 systemd 写动作可用。revision 是按属性名排序的观测属性 JSON 的 SHA-256；不包含 generation。带该字段时 request_hash 为 JSON tuple `["systemd-checked-v1", <旧 V1 tuple 的 UTF-8 byte array>, expected_revision]` 的 SHA-256，防止删除/更换前置条件仍通过 hash 校验。旧 runner 会拒绝未知字段/方法；Changes **不会回退**到无前置条件 apply 或 Local 执行。面板与 runner 应配套升级；旧二进制不能读取含新扩展字段的 journal，应保留匹配的二进制/数据恢复材料。
+- runner 在 accept 前重新 show 并比较 revision，drift 时返回 Conflict、零写副作用；没有跨 systemd/控制库的分布式事务，其他宿主管理工具仍需遵守单一控制者约束。
+- checked apply exit 0 后再次 show，将 `unit_state {unit,load_state,active_state,sub_state,revision,generation}` 与操作结果一起 fsync 到 journal。probe 失败是 Unknown。非零退出是已确认命令失败，可能有部分副作用。退出码 0 本身仍不证明目标状态：Jobs 进入 verifying 后验证 start/restart 的 active、stop 的 inactive；明确不匹配为 failed，过渡/无法确认状态为 unknown。
+- 客户端 checked apply 的应答等待额外包含两个 5 秒 probe（动作最多 60 秒，另有 I/O/退出确认预算）。畸形/超长应答也按应答丢失处理，不能当成已确认拒绝执行。
+- `inspect(operation_id)` 完全不变：仅返回已持久证据，不执行 show、不重跑 apply。因此 lost-ack 后的 verified_success 表示 **原操作完成时**的后置条件已有证据，不保证服务此刻仍健康；只有 accept 或 Unknown 证据则 needs_attention，保留锁并等待人工处理。
+
+### API 与租约
+
+六个端点均要求现有 `service:write`，包括查询/恢复/取消；Viewer 返回 403。认证继续使用可撤销会话、禁用和强制改密门禁，生产 Cookie 写请求继续通过 CSRF 中间件。
+
+```text
+POST /api/v1/changes/preview
+  {"resource_id":"demo.service","action_kind":"restart"}
+  -> plan_id, change_id, plan_hash, expected_revision, expires_at,
+     redacted_steps, preconditions, rollback_kind="none"
+POST /api/v1/changes/apply
+  {"plan_id":"...","plan_hash":"...","idempotency_key":"..."}
+  -> 202 + Location: /api/v1/jobs/<job_id> + 持久化 job
+GET  /api/v1/changes/{id}
+GET  /api/v1/jobs/{id}                 # 包含状态转换 events、脱敏 typed result
+POST /api/v1/jobs/{id}/reconcile       # inspect only
+POST /api/v1/jobs/{id}/cancel
+```
+
+preview 有效期 300 秒，最多 1000 个未应用计划，过载返回 429；只读指 **零宿主写副作用**，计划会写控制库。新提交重新检查权限、有效期、hash、实时 revision；相同 key/hash/actor 直接返回既有 job（也包括完成后/计划过期后的重试），不再要求旧 revision 仍是当前状态；同 key 异 hash/actor 返回 409。单个 plan 只能应用一次。幂等 key 与 runner operation_id 限 128 bytes 的字母数字、`-_.`。
+
+`BEGIN IMMEDIATE` 同时写 changes/jobs、audit intent 和两个租约：`host:mutating` 全局锁与 `service:<unit>` 资源锁。generation 是控制库高水位与 runner 已观察高水位的下一值，取消/释放不删除高水位。全局只容纳一个未确认写作业，第二个新提交返回 409，幂等重放不占新队列。runner 再次强制 fencing；时钟不用于推导 generation。
+
+`panel` 在提供 HTTP 前创建一个 Jobs 引擎，启动单个 250ms 轮询 worker。它重新读持久队列，claimed 后复核权限/计划到期，再写 running 并发送稳定 request。每个 DB 阶段在阻塞线程短事务完成，归还连接后才 await runner。状态、change.status、job_events、审计 outcome/outbox 与租约释放原子提交；结果写库失败不会重跑宿主动作。jobs 引用的审计 intent/event/outbox 不参与定期审计清理，恢复证据随 job 保留。
+
+租约有效期 120 秒（超过受限动作与 probe/I/O 预算）。过期的 claimed/running/verifying/reconciling 只变 unknown，**不释放、不换 holder、不再次 apply**。恢复请求用原 operation_id 进入 reconciling；证据充分则 verified_success/failed 并释放，Unknown/NotFound/不可连接/不一致证据则 needs_attention 并保留。运行期丢失 ack 先显式落 unknown，便于调用方观察；没有隐藏的 apply 重试。
+
+queued 取消在同一短事务落 cancelled、释放租约，零宿主副作用。已领取/运行的取消只设置 `cancel_requested=1`，返回 202，等待有界 runner 自然退出和验证；本切片不宣称已向 systemd 撤销请求，不 abort 执行 future，也不把动作成功伪装为 cancelled。没有自动回滚；compensating/compensated 已纳入 schema，尚未实现补偿动作。
+
+启用 Jobs 时持久化全局租约记录；旧 service/firewall **写**入口在 audit intent 事务中使用相同锁，避免绕过未确认 job。旧入口仍使用显式 `RP_RUNNER_GENERATION` 安装 epoch，不自行提高 epoch；Jobs 使用数据库分配值。旧入口的 unknown 保留以原 operation_id 标识的租约，需要离线人工核对；本切片的 Jobs reconcile 只处理 jobs 表中的执行。没有启用 Jobs 引擎的 Local/旧兼容调用保持原行为。
+
+本地测试使用真实 Actix、schema 9 SQLite、RunnerClient/RunnerServer socket 与 Journal，systemctl 可执行文件为 server-owned 无害状态 fixture。没有执行 VM 上的实际系统服务，也未验证断电、磁盘满、cgroup 或跨 UID 部署；这些证据仍需 Ubuntu 24.04 原生验收。

@@ -122,6 +122,9 @@ impl RunnerServer {
             ));
         }
         let response = match request.command {
+            Command::ObserveUnit { unit } => Response::UnitObservation {
+                observation: self.runner.observe_unit(&unit).await?,
+            },
             Command::Validate(request) => {
                 self.runner.validate(&request)?;
                 Response::Validated
@@ -164,6 +167,20 @@ impl RunnerClient {
     pub fn with_server_uid(mut self, uid: u32) -> Self {
         self.server_uid = uid;
         self
+    }
+    pub async fn observe_unit(&self, unit: &str) -> Result<UnitObservation, ProtocolError> {
+        match self
+            .call(
+                Command::ObserveUnit { unit: unit.into() },
+                5_000 + IO_TIMEOUT_MS * 2,
+            )
+            .await?
+        {
+            Response::UnitObservation { observation } if observation.unit == unit => {
+                Ok(observation)
+            }
+            _ => Err(transport("unexpected unit observation")),
+        }
     }
     async fn call(&self, command: Command, wait_ms: u64) -> Result<Response, ProtocolError> {
         let mut stream = tokio::time::timeout(
@@ -212,7 +229,15 @@ impl RunnerClient {
             MAX_REQUEST_BYTES,
         )
         .await?;
-        match protocol::read_frame_timeout(&mut stream, MAX_RESPONSE_BYTES, wait_ms).await? {
+        // A malformed/oversized reply after sending apply is a lost acknowledgement,
+        // not proof the server rejected the operation before acceptance.
+        let response = protocol::read_frame_timeout(&mut stream, MAX_RESPONSE_BYTES, wait_ms)
+            .await
+            .map_err(|error| match error.code {
+                ErrorCode::Transport | ErrorCode::Deadline => error,
+                _ => transport("invalid runner acknowledgement; inspect original operation"),
+            })?;
+        match response {
             Response::Error { error } => Err(error),
             response => Ok(response),
         }
@@ -228,7 +253,13 @@ impl HostOperations for RunnerClient {
     }
     async fn apply(&self, request: OperationRequest) -> Result<OperationResult, ProtocolError> {
         request.check()?;
-        let wait_ms = request.timeout_ms + IO_TIMEOUT_MS * 2;
+        let wait_ms = request.timeout_ms
+            + IO_TIMEOUT_MS * 2
+            + if request.expected_revision.is_some() {
+                10_000
+            } else {
+                0
+            };
         match self.call(Command::Apply(request), wait_ms).await? {
             Response::Operation { result } => Ok(result),
             _ => Err(transport("unexpected apply response")),

@@ -38,8 +38,9 @@ impl ExecutionMode {
             Err(std::env::VarError::NotPresent) => 0,
             Err(_) => return Err(invalid("invalid RP_RUNNER_UID")),
         };
-        // Slice #3 will allocate resource lease generations in Jobs. Until then this
-        // is an explicit installation epoch, never inferred from clocks or bumped on retry.
+        // Compatibility routes retain an explicit installation epoch. Changes/Jobs
+        // allocates persistent resource generations separately; neither uses clocks
+        // or bumps a generation to retry an uncertain operation.
         let generation = match std::env::var("RP_RUNNER_GENERATION") {
             Ok(value) => value
                 .parse::<u64>()

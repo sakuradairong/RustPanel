@@ -274,3 +274,48 @@ RP-01~RP-13 十一个 PR（#4~#14）按堆叠链逐个评审后合入 `dev`。�
 开发过程中的有意红灯记录：服务 tracer 测试在接入前 **0/1、退出 101**（旧路径 HTTP 500；初始测试数据日期格式曾先导致认证 503，修正数据后复现执行路径缺口）；unknown 响应测试在错误映射修复前 **0/1、退出 101**（500≠502）；process kill 关写测试在护栏前 **0/1、退出 101**（200≠503，仅操作测试自己创建的 sleep 子进程）。增量集成套件先后 **1/1、2/2、3/3、5/5** 退出 0；扩展清单初次为 **10/11、退出 101**（把已走 socket 的 append 错归为 legacy closed，修正清单并保留 policy 拒绝测试），单独 `required_or_socket_mode_closes` 重跑 **1/1、退出 0**，最终 **12/12、退出 0**。一次实现编译因 JSON Value 的 `&String` 转换失败退出 101（未运行测试），已修正为 `&str`；不把开发红灯/编译失败算作最终通过证据。
 
 **仍待验收/后续切片**：Ubuntu 24.04 原生 VM 的跨 UID/GID socket 与 Docker deny、root policy/journal 不可写、systemd hardening、真实服务/防火墙动作与 watchdog、业务健康、断电/真实磁盘满和 cgroup 外部进程核对、人工 reconcile/unblock、浏览器与性能基线。systemd 模板仅做源码检查，未冒充已运行 systemd unit；#3 继续 Jobs/lease/recovery，#4 管理 Nginx 原子发布，#6 Docker/Compose/PG 与 secret_ref。没有把 Local 兼容执行或候选模板当作完整非 root 生产部署证据。
+
+## 2026-11-29 CP0 PR 切片 #3：Changes/Jobs 首个 systemd unit 恢复（RP-12/09）
+
+在 `feat/cp0-slice2-panel-runner-routing` / `6548651e3675` 的 150 项基线上实现。状态：**代码已实现，本地恢复集成验证通过；原生 systemd/跨 UID VM 验收尚未完成**。没有推送分支，也未修改/删除既有测试。未把本地 fixture 或 schema 升级当作完整 CP0/生产验证。
+
+### 交付与边界
+
+- 仅新增 `src/repository/sql/009_changes_jobs.sql`，期望 schema **8 → 9**：change_plans、changes、jobs、resource_leases、job_events；状态 CHECK 覆盖全部设计状态，operation/job/change 分别独立。001–008 与 HEAD **逐字节相同**。新增 8→9 升级测试保留前八条历史/checksum、验证备份版本拒绝和第九条篡改拒绝。
+- `src/changes/{model,store,mod}.rs`：300s 计划/hash/状态前提、1000 个未应用计划上限、重新授权、幂等键冲突/复用、单写队列、持久 generation、全局及资源租约、状态事件、queued 取消/运行取消请求、轮询 worker 与 inspect-only 恢复。新操作的 intent、计划应用状态、job/lease 在 `BEGIN IMMEDIATE` 中原子写入；状态/结果、审计 event/outbox 和解锁原子落盘。事务/连接不跨外部 await，测试以单连接池在宿主阻塞期间执行控制库写入证明。
+- `src/privileged/{protocol,policy,host,socket}.rs`：V1 checked-systemd 扩展，固定只读 show、受 policy 约束的前置 revision 校验、动作后状态证据同 journal fsync。旧请求/hash/journal 仍可重放；旧 runner 对新字段/方法拒绝，不回退。成功不只看 exit 0；不匹配后置状态确认 failed，无法观察为 unknown。畸形应答与丢失应答都不推断动作未执行。
+- 120s 租约过期只将 claimed/running/verifying/reconciling 标 unknown，不窃取、不重派发。reconcile **只调用 inspect(original operation_id)**；持久的退出及后置状态证据可得 verified_success，明确失败得 failed，其余 needs_attention，并保留租约。unknown/needs_attention 阻止新写，即使 lease_expires_at 已过。generation 不从时钟推导，也不会因为重试降低/删除。
+- `src/api/v1/changes.rs`、`src/api/route.rs`：六个 API 全部通过 AuthUser 与 **service:write**（查询也沿用此权限），apply 返回 **202 + Location + job**。生产 panel 启动一个持久队列 worker；Local 模式不提供新 Changes 执行。`GET jobs` 带状态事件和脱敏 typed result。
+- `src/privileged/audited.rs`：启用 Jobs 引擎后，旧 service/firewall 写入口在 intent 事务中取得相同持久锁，不能绕过 queued/unknown/needs_attention；旧兼容入口保留显式安装 epoch，新的 Jobs 分配值至少高于 runner 观测的高水位。`src/audit/store.rs` 保留仍被 jobs 引用的 intent/event/outbox，防止 90 天维护清理破坏恢复依据；新 FK/保留测试覆盖此关系。
+- 更新 [协议/API/租约说明](runner-protocol.md) 与 [路由审计](runner-route-audit.md)/JSON：**100/100** method/path/handler 完整匹配。仍保留原有认证、RBAC、CSRF、文件边界、runner 策略与未迁移路由关闭行为。
+
+可回放的状态链：
+
+```text
+queued → claimed → running → verifying → succeeded
+queued → claimed → running → failed
+queued → claimed → running → unknown → reconciling → verified_success
+queued → claimed → running → unknown → reconciling → needs_attention
+queued → claimed → running → verifying → unknown → reconciling → verified_success
+queued → cancelled
+```
+
+最后两条分别覆盖控制库结果/审计落盘失败后的恢复，以及执行前取消。运行取消返回 cancel_requested/202，等待 runner 有界自然退出与后置验证，不假装已停止/已回滚；schema 预留 compensating/compensated，本 systemd 切片的 rollback_kind 明确为 none。
+
+### 验证证据
+
+`tests/changes_jobs_recovery.rs` **18/18**：真实 Actix + schema 9 SQLite + RunnerClient + RunnerServer Unix socket + Journal，只有 root policy 所选 systemctl 可执行文件替换为私有无害状态 fixture。覆盖预览零宿主写/零 journal 增长、unit policy/过期/hash 拒绝、202/完整成功事件链、幂等同 hash 复用与异 hash 409、并发提交复用与互斥、真实代理丢弃 fsynced apply ack 后重启 runner 再 inspect、畸形 ack、runner 输出超限 Unknown、后置 probe 失败、明确退出失败/exit 0 后置不匹配、持久 fencing、queued 取消零副作用、运行取消与短事务、Viewer 六路由 403/权限撤销、drift 两次核验、intent 失败原子回滚、结果落盘失败恢复、不存在 journal 证据时保持 needs_attention、后台轮询、旧路由锁互斥与高水位、审计证据留存。成功/恢复路径的宿主动作计数严格为 **1**；inspect 不增加动作计数。相关场景在 18 个测试中组合覆盖，并非虚报独立测试数量。
+
+环境：Rust/Cargo **1.88.0**，宿主机完整实测结果：
+
+| 命令 | 退出码 | 结果 |
+| --- | --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **169/169 全部通过，0 失败，0 忽略** |
+| `cargo clippy --locked --all-targets` | **0** | 既有 warnings 仍在；新增 Changes/Jobs、runner 扩展与集成测试无新增诊断 |
+| `python3 scripts/check-runner-route-audit.py` | **0** | **100/100** 注册项与 Markdown/JSON 一致 |
+| `git diff --check` | **0** | 无新增空白错误 |
+| 001–008 与 `git show HEAD:<path>` 二进制比较 | **0** | 所有历史迁移原字节不变 |
+
+宿主机完整分项：库 **77/77**；admin_transactions **7/7**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；file_bounds **4/4**；panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。相较基线新增 **19** 项（18 集成 + 1 迁移），原有 150 项全部保留。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **169/169** 项通过。）
+
+部署/后续限制：匹配 schema 9 的面板与支持 checked-systemd 扩展的 runner 配套升级，root 显式开放已接管 unit 的目标动作与 status 策略。没有系统级自动补偿、人工解锁接口、job 历史清理/归档、SSE/UI 或业务健康探针；active/inactive 是本竖切的 systemd 后置条件。旧兼容入口持有的未知租约需离线核验，不能从 Jobs API 虚构对应作业。Ubuntu 24.04 原生 systemd、跨 UID/GID 权限隔离、断电/磁盘满、cgroup 外部执行身份与浏览器/性能仍待独立验收。

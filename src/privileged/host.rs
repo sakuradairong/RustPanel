@@ -29,7 +29,87 @@ impl Runner {
     }
     pub fn validate(&self, request: &OperationRequest) -> Result<(), ProtocolError> {
         self.policy.prepare(request)?;
+        if request.expected_revision.is_some() {
+            if let super::Action::Systemctl {
+                unit: Some(unit), ..
+            } = &request.action
+            {
+                self.policy.prepare_observe(unit)?;
+            }
+        }
         self.preconditions(request)
+    }
+    /// Observation never accepts a journal operation or advances fencing.
+    pub async fn observe_unit(
+        &self,
+        unit: &str,
+    ) -> Result<super::protocol::UnitObservation, ProtocolError> {
+        use super::protocol::{digest, UnitObservation};
+        let prepared = self.policy.prepare_observe(unit)?;
+        let mut request = OperationRequest::new(
+            "observe".into(),
+            1,
+            super::Action::Systemctl {
+                verb: super::SystemctlVerb::Status,
+                unit: Some(unit.into()),
+            },
+        );
+        request.timeout_ms = 5_000;
+        request.output_limit = 4096;
+        let result = execute(prepared, &request, 0).await;
+        if result.state != OperationState::Succeeded {
+            return Err(ProtocolError::new(
+                ErrorCode::Transport,
+                "unit observation unavailable",
+            ));
+        }
+        let properties: std::collections::BTreeMap<_, _> = result
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let property = |name| {
+            properties
+                .get(name)
+                .copied()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::new(ErrorCode::InvalidRequest, "incomplete unit observation")
+                })
+        };
+        if property("Id")? != unit
+            || property("LoadState")? != "loaded"
+            || property("NeedDaemonReload")? != "no"
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::Conflict,
+                "unit must be loaded, canonical and without pending daemon reload",
+            ));
+        }
+        property("StateChangeTimestampMonotonic")?;
+        // Bound typed evidence independently of stdout so response/journal reserves
+        // remain valid even for a malformed server-owned executable.
+        for name in ["LoadState", "ActiveState", "SubState"] {
+            let value = property(name)?;
+            if value.len() > 64
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(ProtocolError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid unit state property",
+                ));
+            }
+        }
+        Ok(UnitObservation {
+            unit: unit.into(),
+            load_state: property("LoadState")?.into(),
+            active_state: property("ActiveState")?.into(),
+            sub_state: property("SubState")?.into(),
+            revision: digest(&serde_json::to_vec(&properties).expect("properties")),
+            generation: self.journal.generation(&format!("service:{unit}")),
+        })
     }
     fn preconditions(&self, request: &OperationRequest) -> Result<(), ProtocolError> {
         if request.generation < self.journal.generation(&request.resource) {
@@ -69,8 +149,38 @@ impl Runner {
         }
         let prepared = self.policy.prepare(&request)?;
         self.preconditions(&request)?;
+        if let Some(revision) = &request.expected_revision {
+            let super::Action::Systemctl {
+                unit: Some(unit), ..
+            } = &request.action
+            else {
+                unreachable!("checked request")
+            };
+            if self.observe_unit(unit).await?.revision != *revision {
+                return Err(ProtocolError::new(
+                    ErrorCode::Conflict,
+                    "unit drifted since preview",
+                ));
+            }
+        }
         self.journal.accept(&request, peer_uid)?;
-        let result = execute(prepared, &request, peer_uid).await;
+        let mut result = execute(prepared, &request, peer_uid).await;
+        if request.expected_revision.is_some() && result.state == OperationState::Succeeded {
+            let super::Action::Systemctl {
+                unit: Some(unit), ..
+            } = &request.action
+            else {
+                unreachable!("checked request")
+            };
+            match self.observe_unit(unit).await {
+                Ok(observation) => result.unit_state = Some(observation),
+                Err(_) => {
+                    result.state = OperationState::Unknown;
+                    result.detail =
+                        "command exited successfully; postcondition observation unavailable".into();
+                }
+            }
+        }
         if self.journal.complete(result.clone()).is_err() {
             let unknown = OperationResult::unknown(
                 &request,

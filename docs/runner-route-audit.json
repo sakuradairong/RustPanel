@@ -938,5 +938,65 @@
     "runner_mode": "socket",
     "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
     "next_slice": "#3 Jobs/lease generation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/changes/preview",
+    "handler": "changes::preview",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "RBAC -> read-only runner observe/validate -> expiring plan",
+    "next_slice": "RP-12/09; VM systemd acceptance"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/changes/apply",
+    "handler": "changes::apply",
+    "permission": "service:write",
+    "host_write": "yes (async job)",
+    "runner_mode": "socket",
+    "legacy_path": "RBAC -> short intent/job/lease transaction -> 202 -> worker -> checked runner apply",
+    "next_slice": "RP-12/09; VM systemd acceptance"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/changes/{id}",
+    "handler": "changes::get_change",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "RBAC -> persisted change/plan/job",
+    "next_slice": "RP-12/09; VM systemd acceptance"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/jobs/{id}",
+    "handler": "changes::get_job",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "RBAC -> persisted state/result/events",
+    "next_slice": "RP-12/09; VM systemd acceptance"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/jobs/{id}/reconcile",
+    "handler": "changes::reconcile",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "RBAC -> reconciling -> runner inspect only -> durable evidence",
+    "next_slice": "RP-12/09; VM systemd acceptance"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/jobs/{id}/cancel",
+    "handler": "changes::cancel",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "RBAC -> queued cancellation or running cancellation request",
+    "next_slice": "RP-12/09; VM systemd acceptance"
   }
 ]

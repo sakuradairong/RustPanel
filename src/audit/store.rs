@@ -313,12 +313,14 @@ pub fn purge_audit(pool: &DBPool, keep_days: i64) -> Result<u64, AuditError> {
     conn.transaction(|conn| {
         let outbox = sql_query(
             "DELETE FROM audit_outbox WHERE event_id IN (
-             SELECT id FROM audit_events WHERE created_at < ?1)",
+             SELECT id FROM audit_events WHERE created_at < ?1
+             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_events.intent_id))",
         )
         .bind::<Text, _>(&cutoff)
         .execute(conn)
         .map_err(|e| AuditError::Unavailable(format!("failed to purge outbox: {e}")))?;
-        let events = sql_query("DELETE FROM audit_events WHERE created_at < ?1")
+        let events = sql_query("DELETE FROM audit_events WHERE created_at < ?1
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_events.intent_id)")
             .bind::<Text, _>(&cutoff)
             .execute(conn)
             .map_err(|e| AuditError::Unavailable(format!("failed to purge events: {e}")))?;
@@ -327,7 +329,8 @@ pub fn purge_audit(pool: &DBPool, keep_days: i64) -> Result<u64, AuditError> {
         let intents = sql_query(
             "DELETE FROM audit_intents
              WHERE created_at < ?1
-               AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.intent_id = audit_intents.id)",
+               AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.intent_id = audit_intents.id)
+               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_intents.id)",
         )
         .bind::<Text, _>(&cutoff)
         .execute(conn)

@@ -93,21 +93,63 @@ pub async fn execute_audited(
         params["generation"] = generation.into();
         params["request_hash"] = request.request_hash.into();
     }
-    let intent = audit::begin_intent(
-        pool,
-        IntentSpec {
-            operation_id: req.operation_id.clone(),
-            actor_id,
-            request_id: None,
-            action: action.id().to_string(),
-            resource: resource_for(&action),
-            params,
-            ip: None,
-        },
-    )
-    .map_err(AuditedError::Audit)?;
-
-    match runner::execute(req).await {
+    let spec = IntentSpec {
+        operation_id: req.operation_id.clone(),
+        actor_id,
+        request_id: None,
+        action: action.id().to_string(),
+        resource: resource_for(&action),
+        params,
+        ip: None,
+    };
+    #[cfg(target_os = "linux")]
+    let reserved = matches!(
+        super::dispatch::ExecutionMode::from_env(),
+        Ok(super::dispatch::ExecutionMode::Socket { .. })
+    ) && !matches!(
+        &action,
+        Action::IptablesList
+            | Action::UfwStatus
+            | Action::Systemctl {
+                verb: super::SystemctlVerb::Status | super::SystemctlVerb::ListUnits,
+                ..
+            }
+    );
+    #[cfg(not(target_os = "linux"))]
+    let reserved = false;
+    let mut conn = pool.get().map_err(|_| {
+        AuditedError::Audit(audit::AuditError::Unavailable(
+            "audit database unavailable".into(),
+        ))
+    })?;
+    #[cfg(target_os = "linux")]
+    let reserved = reserved
+        && crate::changes::store::enabled(&mut conn)
+            .map_err(|e| AuditedError::Audit(audit::AuditError::Unavailable(e.to_string())))?;
+    let intent = conn
+        .immediate_transaction::<_, AuditedTransactionError, _>(|conn| {
+            #[cfg(target_os = "linux")]
+            if reserved {
+                crate::changes::store::acquire(conn, &action.resource(), &req.operation_id, 1)
+                    .map_err(AuditedTransactionError::Lease)?;
+            }
+            audit::begin_intent_conn(conn, spec).map_err(AuditedTransactionError::Audit)
+        })
+        .map_err(AuditedTransactionError::into_audited)?;
+    drop(conn);
+    let holder = req.operation_id.clone();
+    let executed = runner::execute(req).await;
+    #[cfg(target_os = "linux")]
+    if reserved && !executed.as_ref().is_err_and(|error| error.is_unknown()) {
+        let mut conn = pool.get().map_err(|_| {
+            AuditedError::Audit(audit::AuditError::Unavailable(
+                "lease database unavailable".into(),
+            ))
+        })?;
+        crate::changes::store::release(&mut conn, &holder)
+            .map_err(|e| AuditedError::Audit(audit::AuditError::Unavailable(e.to_string())))?;
+    }
+    match executed {
         Ok(result) => {
             let outcome = if result.exit_code == Some(0) {
                 Outcome::Success
@@ -183,6 +225,45 @@ pub async fn execute_audited(
                 );
             }
             Err(AuditedError::Runner(err))
+        }
+    }
+}
+
+// Shared with Jobs so the compatibility HTTP write routes cannot bypass its leases.
+#[derive(Debug)]
+enum AuditedTransactionError {
+    Database(diesel::result::Error),
+    Audit(audit::AuditError),
+    #[cfg(target_os = "linux")]
+    Lease(crate::changes::Error),
+}
+impl From<diesel::result::Error> for AuditedTransactionError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Database(error)
+    }
+}
+impl AuditedTransactionError {
+    fn into_audited(self) -> AuditedError {
+        match self {
+            Self::Audit(error) => AuditedError::Audit(error),
+            Self::Database(error) => {
+                AuditedError::Audit(audit::AuditError::Unavailable(error.to_string()))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Lease(error) if error.status == 409 => {
+                AuditedError::Runner(RunnerError::Protocol {
+                    operation_id: String::new(),
+                    error: super::protocol::ProtocolError::new(
+                        super::protocol::ErrorCode::ResourceBlocked,
+                        error.message,
+                    ),
+                    uncertain: false,
+                })
+            }
+            #[cfg(target_os = "linux")]
+            Self::Lease(error) => {
+                AuditedError::Audit(audit::AuditError::Unavailable(error.to_string()))
+            }
         }
     }
 }

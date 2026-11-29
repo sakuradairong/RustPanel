@@ -8,3 +8,6 @@ pub use store::{
     mark_outbox_delivered, mark_outbox_retry, purge_audit, reconcile_stale_intents, AuditError,
     IntentSpec, Outcome,
 };
+
+// Jobs commits its intent/outcome atomically with the control state transition.
+pub(crate) use store::{begin_intent_conn, complete_intent_conn, IntentHandle};

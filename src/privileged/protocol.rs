@@ -94,6 +94,9 @@ pub struct OperationRequest {
     pub action: Action,
     pub timeout_ms: u64,
     pub output_limit: usize,
+    /// Checked systemd extension: old V1 servers reject this field, never downgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
 }
 impl OperationRequest {
     pub fn new(operation_id: String, generation: u64, action: Action) -> Self {
@@ -105,6 +108,7 @@ impl OperationRequest {
             timeout_ms: action.timeout_ms().min(MAX_TIMEOUT_MS),
             output_limit: action.output_limit().min(MAX_OUTPUT_BYTES),
             action,
+            expected_revision: None,
         };
         request.request_hash = request.compute_hash();
         request
@@ -121,10 +125,34 @@ impl OperationRequest {
             self.output_limit,
         ))
         .expect("typed request serialization");
-        digest(&bytes)
+        match &self.expected_revision {
+            Some(revision) => digest(
+                &serde_json::to_vec(&("systemd-checked-v1", bytes, revision)).expect("typed hash"),
+            ),
+            None => digest(&bytes),
+        }
     }
     pub fn check(&self) -> Result<(), ProtocolError> {
         check_id(&self.operation_id)?;
+        if let Some(revision) = &self.expected_revision {
+            if revision.len() != 64
+                || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+                || !matches!(
+                    self.action,
+                    Action::Systemctl {
+                        verb: super::SystemctlVerb::Start
+                            | super::SystemctlVerb::Stop
+                            | super::SystemctlVerb::Restart,
+                        unit: Some(_)
+                    }
+                )
+            {
+                return Err(ProtocolError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid checked systemd request",
+                ));
+            }
+        }
         if self.generation == 0
             || self.resource != resource_for(&self.action)
             || self.request_hash != self.compute_hash()
@@ -193,6 +221,7 @@ pub enum Command {
     Validate(OperationRequest),
     Apply(OperationRequest),
     Inspect { operation_id: String },
+    ObserveUnit { unit: String },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -215,6 +244,8 @@ pub struct OperationResult {
     pub stdout: String,
     pub stderr: String,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_state: Option<UnitObservation>,
 }
 impl OperationResult {
     pub(crate) fn unknown(request: &OperationRequest, peer_uid: u32, detail: &str) -> Self {
@@ -229,12 +260,16 @@ impl OperationResult {
             stdout: String::new(),
             stderr: String::new(),
             detail: detail.into(),
+            unit_state: None,
         }
     }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    UnitObservation {
+        observation: UnitObservation,
+    },
     Hello {
         supported_versions: Vec<u16>,
         selected_version: u16,
@@ -371,5 +406,33 @@ mod tests {
         changed.resource = "forged-resource".into();
         changed.request_hash = changed.compute_hash();
         assert!(changed.check().is_err());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitObservation {
+    pub unit: String,
+    pub load_state: String,
+    pub active_state: String,
+    pub sub_state: String,
+    pub revision: String,
+    pub generation: u64,
+}
+impl UnitObservation {
+    pub fn satisfies(&self, action: &Action) -> bool {
+        match action {
+            Action::Systemctl {
+                verb,
+                unit: Some(unit),
+            } if self.unit == *unit && self.load_state == "loaded" => match verb {
+                super::SystemctlVerb::Start | super::SystemctlVerb::Restart => {
+                    self.active_state == "active"
+                }
+                super::SystemctlVerb::Stop => self.active_state == "inactive",
+                _ => false,
+            },
+            _ => false,
+        }
     }
 }

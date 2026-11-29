@@ -76,6 +76,11 @@ async fn main() -> std::io::Result<()> {
         )
     })?;
     let _ = test::demo(&pool).await;
+    let changes = rust_panel::changes::Changes::from_env(pool.clone())
+        .map_err(std::io::Error::other)?;
+    if let Some(engine) = &changes {
+        tokio::spawn(engine.clone().run_forever());
+    }
 
     // Audit outbox delivery + retention purges run until RP-12 provides jobs.
     tokio::spawn(rust_panel::service::maintenance::run_forever(pool.clone()));
@@ -166,7 +171,9 @@ async fn main() -> std::io::Result<()> {
     use actix_web::{middleware, App, HttpServer};
     // start HTTP Server
     HttpServer::new(move || {
-        App::new()
+        let mut app = App::new();
+        if let Some(engine) = &changes { app = app.app_data(web::Data::new(engine.clone())); }
+        app
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(
                 rust_panel::service::path_bounds::FileRootConfig::from_env(),

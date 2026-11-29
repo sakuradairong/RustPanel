@@ -1,14 +1,14 @@
-# CP0 切片 #2：API 路由与宿主调用审计（RP-07）
+# CP0 切片 #2/#3：API 路由与宿主调用审计（RP-07/12/09）
 
-范围为 `src/api/route.rs::v1()` 注册的全部 94 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
+范围为 `src/api/route.rs::v1()` 注册的全部 100 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
 
-`AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。没有新增放行路径。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
+`AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。Changes/Jobs 六个新端点均要求 service:write；包括 GET 查询，不向 Viewer 增加权限。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
 
 `runner_mode`：`socket` 为 panel → RunnerClient V1 → Unix socket → 独立 RunnerServer/policy/journal；`closed` 为 runner 模式中返回 501（配置有误为 503），在 RBAC 后、I/O 前拒绝。特例 firewall free-form append 已经发往 runner，但 policy 始终拒绝为 403，清单保留 `socket` 分类并在执行路径注明拒绝。`control` 仅控制 SQLite；`read` 为静态/文件元数据/受限文件/系统只读。`host_write` 表示旧入口的宿主副作用，不把控制库会话或票据写入当作宿主特权写。默认 Local 模式保留既有行为，仅供兼容/开发。
 
 Docker 的全部 26 个入口（含读取）在 runner 模式关闭，底层 `models::docker::docker()` 另有统一防线；面板启动仅检查权限、不连接 Docker daemon，也不要求 daemon 存在，反而拒绝 root 面板、docker 组和可直接写入的常用/DOCKER_HOST Unix socket。file.save 也关闭，保留 dirfd 读取与日志边界，不通过 expert roots 继续提供宿主配置写。SSL 的 GET accounts/certificates/detail 会隐式安装 certbot，certbot 查询还会创建锁/日志，故不能标作纯读。nginx/apache/caddy 状态包含配置测试，也暂关；站点列表仅文件读取可以保留。
 
-runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装 epoch；同一请求的 audit params/journal 关联 generation/hash/resource/operation_id。它尚不是 Jobs 的动态租约，#3 接管后才提供自动分配与恢复；不得靠提高 generation 绕过 unknown。runner policy 由 root 独立授权，不信浏览器 actor 自报。
+runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装 epoch；同一请求的 audit params/journal 关联 generation/hash/resource/operation_id。此项只适用于旧兼容入口；#3 Changes/Jobs 从持久化资源高水位分配 generation，取得全局及资源租约，unknown/needs_attention 不释放租约。启用 Jobs 后，旧 service/firewall 写入口也遵守相同持久锁。不得靠提高 generation 绕过 unknown。runner policy 由 root 独立授权，不信浏览器 actor 自报。
 
 | Method | Path | Handler | Permission | Host write | Runner mode | Current / legacy execution path | Remaining slice |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -110,3 +110,10 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 `src/api/v1/mod.rs` 中的 `ping`（Session counter）和 `pid_runing`（进程只读检查）带宏定义但未注册到 v1 scope，因此不是可达 API；本审计明确记录它们，不将死代码当作暴露路由。panel binary 的 `/hello/{name}` 示例入口在 v1 之外，只返回文本，无宿主写。`src/bin/rp.rs` 是独立维护 CLI，不是 HTTP 特权后门。
 
 部署样例见 [panel unit](../deploy/rustpanel.service.example)、[runner unit](../deploy/rp-runner.service.example) 和 [协议/部署说明](runner-protocol.md)。尚未在 Ubuntu 24.04 原生 VM 验收 root:rustpanel 跨 UID/GID、docker deny、systemd hardening、真实 systemd/firewall 命令、策略越权和业务健康；本清单与无害 fixture 集成测试只构成源码/测试证据，不宣称切片 #2 的 VM DoD 或 CP0 已完成。
+
+| POST | /api/v1/changes/preview | changes::preview | service:write | no | socket | RBAC -> read-only runner observe/validate -> expiring plan | RP-12/09; VM systemd acceptance |
+| POST | /api/v1/changes/apply | changes::apply | service:write | yes (async job) | socket | RBAC -> short intent/job/lease transaction -> 202 -> worker -> checked runner apply | RP-12/09; VM systemd acceptance |
+| GET | /api/v1/changes/{id} | changes::get_change | service:write | no | control | RBAC -> persisted change/plan/job | RP-12/09; VM systemd acceptance |
+| GET | /api/v1/jobs/{id} | changes::get_job | service:write | no | control | RBAC -> persisted state/result/events | RP-12/09; VM systemd acceptance |
+| POST | /api/v1/jobs/{id}/reconcile | changes::reconcile | service:write | no | socket | RBAC -> reconciling -> runner inspect only -> durable evidence | RP-12/09; VM systemd acceptance |
+| POST | /api/v1/jobs/{id}/cancel | changes::cancel | service:write | no | control | RBAC -> queued cancellation or running cancellation request | RP-12/09; VM systemd acceptance |

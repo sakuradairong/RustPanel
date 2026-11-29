@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::service::db::DBPool;
 
 /// Product binary expects this schema version after a successful migrate.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 8;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 9;
 
 /// Bookkeeping table for applied migrations. Created outside numbered SQL so the
 /// runner can always inspect history even on a blank database.
@@ -96,6 +96,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 8,
         name: "008_sse_sessions",
         sql: include_str!("sql/008_sse_sessions.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "009_changes_jobs",
+        sql: include_str!("sql/009_changes_jobs.sql"),
     },
 ];
 
@@ -507,4 +512,31 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+    #[test]
+    fn schema_eight_upgrades_only_by_appending_nine_and_preserves_history() {
+        let file = NamedTempFile::new().unwrap();
+        let pool = pool_for(file.path());
+        let mut conn = pool.get().unwrap();
+        conn.batch_execute(ENSURE_MIGRATIONS_TABLE).unwrap();
+        for migration in &MIGRATIONS[..8] {
+            conn.batch_execute(migration.sql).unwrap();
+            record_migration(&mut conn, migration, &checksum(migration.sql)).unwrap();
+        }
+        let before = applied_versions(&mut conn).unwrap();
+        assert_eq!(before.len(), 8);
+        drop(conn);
+        assert!(verify_database_file(file.path()).is_err());
+        assert_eq!(migrate(&pool).unwrap(), 9);
+        assert_eq!(verify_database_file(file.path()).unwrap(), 9);
+        let mut conn = pool.get().unwrap();
+        assert_eq!(&applied_versions(&mut conn).unwrap()[..8], before);
+        for table in ["change_plans", "changes", "jobs", "resource_leases", "job_events"] {
+            assert!(table_exists(&mut conn, table).unwrap());
+        }
+        conn.batch_execute("UPDATE schema_migrations SET checksum='tampered-nine' WHERE version=9").unwrap();
+        drop(conn);
+        assert!(migrate(&pool).is_err());
+        assert!(verify_database_file(file.path()).is_err());
+    }
+
 }

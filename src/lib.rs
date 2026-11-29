@@ -21,3 +21,6 @@ pub mod privileged;
 pub mod audit;
 pub mod secrets;
 pub mod test;
+
+#[cfg(target_os = "linux")]
+pub mod changes;
