@@ -26,6 +26,8 @@ pub fn authorize(conn: &mut SqliteConnection, actor: i32) -> Result<(), Error> {
 pub fn authorize_kind(conn: &mut SqliteConnection, actor: i32, kind: &str) -> Result<(), Error> {
     let permission = if kind == "nginx_site" {
         "site:write"
+    } else if kind == "compose_project" {
+        "docker:write"
     } else {
         "service:write"
     };
@@ -47,7 +49,10 @@ pub fn authorize_kind(conn: &mut SqliteConnection, actor: i32, kind: &str) -> Re
 }
 pub fn authorize_any(conn: &mut SqliteConnection, actor: i32) -> Result<(), Error> {
     match authorize(conn, actor) {
-        Err(e) if e.status == 403 => authorize_kind(conn, actor, "nginx_site"),
+        Err(e) if e.status == 403 => match authorize_kind(conn, actor, "nginx_site") {
+            Err(e) if e.status==403 => authorize_kind(conn,actor,"compose_project"),
+            other=>other,
+        },
         other => other,
     }
 }
@@ -59,6 +64,8 @@ pub fn authorize_job(conn: &mut SqliteConnection, actor: i32, id: &str) -> Resul
         actor,
         if j.resource_key.starts_with("nginx:") {
             "nginx_site"
+        } else if j.resource_key.starts_with("compose:") {
+            "compose_project"
         } else {
             "systemd_unit"
         },
@@ -85,6 +92,7 @@ pub fn save_plan(conn: &mut SqliteConnection, p: &Plan) -> Result<(), Error> {
     conn.immediate_transaction(|conn| {
         authorize_kind(conn,p.created_by,&p.resource_kind)?;
         super::nginx::check_baseline(conn,p)?;
+        super::compose::check_baseline(conn,p)?;
         sql_query("DELETE FROM change_plans WHERE status='previewed' AND expires_at<=?").bind::<BigInt,_>(now()).execute(conn)?;
         let count: Number=sql_query("SELECT COUNT(*) AS n FROM change_plans WHERE status='previewed'").get_result(conn)?;
         if count.n >= 1000 { return Err(Error::new(429,"preview capacity reached")); }
@@ -191,9 +199,11 @@ pub fn enqueue(
         authorize_kind(conn,actor,&p.resource_kind)?;
         check_plan(&p,actor,input)?;
         super::nginx::check_baseline(conn,&p)?;
+        super::compose::check_baseline(conn,&p)?;
         let job_id=id("job");
         let operation_id=id("operation");
-        let action=p.action()?;
+        let mut action=p.action()?;
+        super::compose::attach_secret(conn,&mut action)?;
         let generation=acquire(conn,&action.resource(),&job_id,observed_generation.checked_add(1).ok_or_else(|| Error::conflict("generation exhausted"))?)?;
         let mut request=OperationRequest::new(operation_id.clone(),generation as u64,action);
         request.expected_revision=Some(p.expected_revision.clone());
@@ -250,7 +260,7 @@ pub fn transition(
         let old=job(conn,id)?;
         if old.state != from { return Err(Error::conflict("job already advanced")); }
         let terminal=matches!(to,"succeeded"|"verified_success"|"failed"|"cancelled"|"compensated");
-        if matches!(to,"succeeded"|"verified_success") { super::nginx::commit(conn,&old)?; }
+        if matches!(to,"succeeded"|"verified_success") { super::nginx::commit(conn,&old)?; super::compose::commit(conn,&old)?; }
         sql_query("UPDATE jobs SET state=?,detail=?,result_json=COALESCE(?,result_json),updated_at=?,finished_at=? WHERE job_id=? AND state=?")
             .bind::<Text,_>(to).bind::<Text,_>(detail).bind::<Nullable<Text>,_>(result)
             .bind::<BigInt,_>(now()).bind::<Nullable<BigInt>,_>(terminal.then(now))

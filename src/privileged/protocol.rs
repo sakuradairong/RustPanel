@@ -129,6 +129,8 @@ impl OperationRequest {
             Some(revision) => {
                 let domain = if matches!(self.action, Action::NginxPublish { .. }) {
                     "nginx-checked-v1"
+                } else if matches!(self.action, Action::Compose { .. }) {
+                    "compose-checked-v1"
                 } else {
                     "systemd-checked-v1"
                 };
@@ -149,7 +151,7 @@ impl OperationRequest {
                             | super::SystemctlVerb::Stop
                             | super::SystemctlVerb::Restart,
                         unit: Some(_)
-                    } | Action::NginxPublish { .. }
+                    } | Action::NginxPublish { .. } | Action::Compose { .. }
                 )
             {
                 return Err(ProtocolError::new(
@@ -251,6 +253,7 @@ pub enum Command {
     Inspect { operation_id: String },
     ObserveUnit { unit: String },
     ObserveNginx { site: String },
+    ObserveCompose { project: String },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -279,6 +282,8 @@ pub struct OperationResult {
     pub unit_state: Option<UnitObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nginx: Option<Box<NginxEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<Box<super::compose::ComposeEvidence>>,
 }
 impl OperationResult {
     pub(crate) fn unknown(request: &OperationRequest, peer_uid: u32, detail: &str) -> Self {
@@ -295,12 +300,14 @@ impl OperationResult {
             detail: detail.into(),
             unit_state: None,
             nginx: None,
+            compose: None,
         }
     }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    ComposeObservation { observation: super::compose::ComposeObservation },
     NginxObservation {
         observation: NginxObservation,
     },

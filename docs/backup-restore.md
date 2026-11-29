@@ -1,6 +1,6 @@
 # 本地备份与离线恢复（CP0 切片 #5）
 
-`rp` 直接操作本地文件与 SQLite，不依赖面板 HTTP、登录 token、面板签名/session 环境变量或在线 runner。本切片保持 **schema 10**；历史迁移 001–010 不变。实现入口为 `src/backup/`、`src/maintenance.rs` 和 `src/bin/rp.rs`。
+`rp` 直接操作本地文件与 SQLite，不依赖面板 HTTP、登录 token、面板签名/session 环境变量或在线 runner。切片 #5 保持 schema 10；当前切片 #6 仅新增 011，运行二进制要求 **schema 11**，历史迁移 001–010 不变。实现入口为 `src/backup/`、`src/maintenance.rs` 和 `src/bin/rp.rs`。
 
 ## 命令
 
@@ -12,7 +12,7 @@ rp backup create --db /var/lib/rustpanel/data.db3 \
   --out /var/backups/rustpanel/recovery-001 \
   --sites-dir /etc/nginx/rustpanel.d --key-id custody-v1
 
-rp backup check --backup /var/backups/rustpanel/recovery-001 --expected-schema 10
+rp backup check --backup /var/backups/rustpanel/recovery-001 --expected-schema 11
 
 rp backup restore-drill --backup /var/backups/rustpanel/recovery-001 \
   --target /var/lib/rustpanel-drills/drill-001 \
@@ -38,7 +38,7 @@ rp restore --backup /var/backups/rustpanel/recovery-001 \
 
 每一条 secret 都实际执行 AES-GCM unwrap + 带 purpose/name AAD 的解密验证，仅检查 key_id 不算验证成功。缺 key、错 key、损坏 nonce/ciphertext/DEK 均拒绝，plaintext 不写入恢复目录或报告。一个恢复点若仍引用多个 KEK，本 CLI 的单 `--kek-file` 不能解开全部数据，会明确拒绝；先用匹配版本与各历史密钥完成已支持的原子 rewrap，再建立恢复点。
 
-只接受当前二进制支持的 schema 10；schema 9、未来 schema、缺失历史、篡改历史 checksum 均拒绝，不自动把旧快照灌入运行库。备份中有未终结 jobs、pending/unknown 审计意图或占用租约时，可以在不运行服务的目录中演练，但正式恢复拒绝自动重新启动这些操作；需要先人工核验并取得可恢复状态。
+只接受当前二进制支持的 schema 11；schema 10 及更旧版本、未来 schema、缺失历史、篡改历史 checksum 均拒绝，不自动把旧快照灌入运行库。备份中有未终结 jobs、pending/unknown 审计意图或占用租约时，可以在不运行服务的目录中演练，但正式恢复拒绝自动重新启动这些操作；需要先人工核验并取得可恢复状态。
 
 ## 维护互斥与 runner
 
@@ -61,3 +61,6 @@ rp restore --backup /var/backups/rustpanel/recovery-001 \
 若原目标有 SQLite sidecar，保全后才 checkpoint/TRUNCATE 并退出 WAL 模式。失败会中止替换，证据目录保留；孤立 sidecar、仍存活的 SQLite 使用者或无法安全清除的 sidecar 要先人工处理。恢复的新文件保持原目标 UID/GID、权限 `0600`，原子 exchange 后再次校验并 fsync；可检测的发布后校验失败会尝试换回原 inode。checkpoint 后若失败，原目标的物理布局可能已变化，因此不宣称这类 I/O 故障“逐字节未动”。**坏包、错 schema、错 KEK、维护锁和 journal 前置条件失败均发生在原目标备份/checkpoint/替换之前**。
 
 此切片是本机本地文件系统的控制库与配置文件恢复工具。SHA-256 检查包内完整性，不是包来源的签名认证；保管可信 manifest/备份仍由操作者负责。配置未做应用静默，manifest 固定声明 `file_copy_not_quiesced`、`cross_resource_atomic: false`，不声称 DB 与 Nginx 是同一原子恢复点。没有 PostgreSQL/卷恢复、restic/S3、密钥托管、服务健康验收或 HTTP 路由增量；断电/磁盘满、跨 UID、真实 Nginx 与业务恢复 RTO 仍需原生 VM 验收。
+
+
+切片 #6 的 PG 业务凭据和导入的 TLS 私钥通过 secrets 表纳入同一控制库快照，`managed_resources`/配置版本同时保存 Compose 元数据。新增 golden-path 集成测试实际从业务 API 写入密文、经 runner 部署 fixture，再调用上述 CLI 验证错 KEK 拒绝与正确 KEK 演练。此处恢复的是**控制数据**，不含 PG 数据卷、globals/roles、真实应用一致恢复、runner root state/journal 或自动重新部署；不得将此测试解释为已完成 PostgreSQL 业务灾备。参见 [Compose 凭据生命周期与恢复限制](compose-secrets.md)。

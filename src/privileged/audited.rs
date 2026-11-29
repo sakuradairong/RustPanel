@@ -51,6 +51,7 @@ impl AuditedError {
 
 fn action_params(action: &Action) -> Value {
     match action {
+        Action::Compose {project,verb,spec,..} => json!({"project":project,"verb":verb,"spec_hash":spec.hash()}),
         Action::NginxPublish { site, spec } => json!({"site":site,"spec_hash":spec.spec_hash()}),
         Action::IptablesList => json!({}),
         Action::UfwStatus => json!({}),

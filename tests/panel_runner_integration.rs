@@ -109,6 +109,7 @@ impl Fixture {
         ];
         let policy = RunnerPolicy {
             nginx: None,
+            compose: None,
             allowed_uids: BTreeSet::from([unsafe { libc::geteuid() }]),
             executables: actions
                 .into_iter()

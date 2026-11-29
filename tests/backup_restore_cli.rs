@@ -235,7 +235,7 @@ fn manifest_exports_all_hashes_private_permissions_and_references_without_kek() 
         ])
         .output()
         .unwrap());
-    assert_eq!(manifest["expected_schema_version"], 10);
+    assert_eq!(manifest["expected_schema_version"], migrations::EXPECTED_SCHEMA_VERSION);
     assert_eq!(manifest["key_references"], json!(["custody-v1"]));
     assert_eq!(manifest["consistency"]["cross_resource_atomic"], false);
     assert_eq!(fs::metadata(&f.backup).unwrap().mode() & 0o777, 0o700);
@@ -394,7 +394,7 @@ fn wrong_schema_cannot_be_overridden_by_check_flag_or_false_manifest() {
     manifest["expected_schema_version"] = 9.into();
     f.write_manifest(&manifest);
     f.reject_preserving_target();
-    manifest["expected_schema_version"] = 10.into();
+    manifest["expected_schema_version"] = migrations::EXPECTED_SCHEMA_VERSION.into();
     let conn = rusqlite::Connection::open(f.backup.join("control.db3")).unwrap();
     conn.execute("DELETE FROM schema_migrations WHERE version=10", [])
         .unwrap();
@@ -526,7 +526,7 @@ fn offline_restore_preserves_former_target_and_is_usable_without_panel() {
         "recovery-point"
     );
     let report = ok(rp(&["status", "--db", text(&f.target)]));
-    assert_eq!(report["schema_version"], 10);
+    assert_eq!(report["schema_version"], migrations::EXPECTED_SCHEMA_VERSION);
     assert_eq!(report["maintenance_lock"], "unlocked");
 }
 #[test]

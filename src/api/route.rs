@@ -122,6 +122,10 @@ pub fn v1() -> actix_web::Scope {
                     )
             )
             .service(
+                web::scope("/compose")
+                    .service(web::resource("/{project}/credentials").route(web::post().to(v1::compose::credential)))
+            )
+            .service(
                 web::scope("/ssl")
                     .service(web::resource("/providers").route(web::get().to(v1::ssl::list_acme_providers)))
                     .service(web::resource("/accounts")

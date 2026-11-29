@@ -24,6 +24,8 @@ pub struct RunnerPolicy {
     pub known_units: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nginx: Option<super::nginx::NginxPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<super::compose::ComposePolicy>,
 }
 fn denied(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(ErrorCode::PolicyDenied, message)
@@ -96,6 +98,20 @@ impl RunnerPolicy {
             }
         }
         let args = match &request.action {
+            Action::Compose {
+                project,
+                spec,
+                secret,
+                ..
+            } => {
+                if request.expected_revision.is_none() || request.timeout_ms != 60_000 {
+                    return Err(denied(
+                        "Compose requires checked baseline and bounded budget",
+                    ));
+                }
+                super::compose::prepare(self, project, Some(spec), secret.as_ref())?;
+                vec![]
+            }
             Action::NginxPublish { site, spec } => {
                 if request.expected_revision.is_none() || request.timeout_ms != 60_000 {
                     return Err(denied(

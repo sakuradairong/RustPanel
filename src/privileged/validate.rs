@@ -134,6 +134,10 @@ pub fn tokenize_iptables_rule(rule: &str) -> Result<Vec<String>, RunnerError> {
 
 pub fn validate_action(action: &Action) -> Result<(), RunnerError> {
     match action {
+        Action::Compose { project, spec, .. } => {
+            if !crate::compose::project_id(project) { return Err(RunnerError::Rejected("invalid Compose project".into())); }
+            spec.validate().map_err(RunnerError::Rejected)
+        }
         Action::NginxPublish { site, spec } => {
             if !crate::models::webserver::nginx::site_id(site) {
                 return Err(RunnerError::Rejected("invalid managed site id".into()));

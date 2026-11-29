@@ -168,7 +168,7 @@ fn truncate(s: String, limit: usize) -> String {
 
 fn build_command(action: &Action) -> Result<Command, RunnerError> {
     match action {
-        Action::NginxPublish { .. } => Err(RunnerError::Unsupported(
+        Action::Compose { .. } | Action::NginxPublish { .. } => Err(RunnerError::Unsupported(
             "managed Nginx requires Changes and socket runner".into(),
         )),
         Action::IptablesList => {

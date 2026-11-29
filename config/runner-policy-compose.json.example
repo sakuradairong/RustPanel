@@ -1,0 +1,30 @@
+{
+  "allowed_uids": [
+    1001
+  ],
+  "executables": {
+    "compose.validate": "/usr/bin/docker",
+    "compose.deploy": "/usr/bin/docker",
+    "compose.stop": "/usr/bin/docker",
+    "compose.health_check": "/usr/bin/docker"
+  },
+  "resources": [
+    "compose:demo"
+  ],
+  "known_units": [],
+  "compose": {
+    "state_dir": "/var/lib/rustpanel-runner/compose",
+    "runtime_dir": "/run/rustpanel-compose",
+    "kek_file": "/etc/rustpanel-runner/business.key",
+    "key_id": "business-v1",
+    "http_images": [
+      "registry.example/http@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "postgres_images": [
+      "postgres:16@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "listen_ports": [
+      18080
+    ]
+  }
+}

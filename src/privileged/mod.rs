@@ -26,3 +26,6 @@ pub mod protocol;
 mod secure_fs;
 #[cfg(target_os = "linux")]
 pub mod socket;
+
+#[cfg(target_os = "linux")]
+pub mod compose;

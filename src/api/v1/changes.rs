@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub enum PreviewRequest {
     Unit(PreviewInput),
     Nginx(crate::changes::nginx::NginxPreview),
+    Compose(crate::changes::compose::ComposePreview),
 }
 
 fn engine<'a>(
@@ -23,9 +24,10 @@ fn engine<'a>(
         .get()
         .map_err(|_| Error::new(503, "authorization unavailable"))?;
     let allowed = rbac::user_has_permission(&mut conn, user.id, rbac::PERM_SERVICE_WRITE)?
-        || rbac::user_has_permission(&mut conn, user.id, rbac::PERM_SITE_WRITE)?;
+        || rbac::user_has_permission(&mut conn, user.id, rbac::PERM_SITE_WRITE)?
+        || rbac::user_has_permission(&mut conn,user.id,rbac::PERM_DOCKER_WRITE)?;
     if !allowed {
-        return Err(Error::new(403, "service:write or site:write required").into());
+        return Err(Error::new(403, "service:write, site:write or docker:write required").into());
     }
     engine
         .as_ref()
@@ -41,6 +43,7 @@ pub async fn preview(
     let engine = engine(&user, &pool, &jobs)?;
     let plan = match input.into_inner() {
         PreviewRequest::Unit(input) => engine.preview(user.id, input).await?,
+        PreviewRequest::Compose(input) => engine.preview_compose(user.id,input).await?,
         PreviewRequest::Nginx(input) => engine.preview_nginx(user.id, input).await?,
     };
     Ok(HttpResponse::Ok().json(plan.view()))

@@ -4,6 +4,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 /// AES-256 key length for the KEK.
 pub const MASTER_KEY_BYTES: usize = 32;
@@ -16,29 +17,33 @@ const DEFAULT_KEY_FILE: &str = "/etc/rustpanel/master.key";
 /// Active key-encryption key and its version id.
 #[derive(Clone)]
 pub struct MasterKey {
-    bytes: [u8; MASTER_KEY_BYTES],
+    bytes: Zeroizing<[u8; MASTER_KEY_BYTES]>,
     key_id: String,
 }
 
 impl MasterKey {
     /// Explicit offline recovery input; never consults process environment.
     pub fn from_file(path: &Path, key_id: impl Into<String>) -> Result<Self, String> {
-        Ok(Self::from_bytes(decode_key_material(&read_key_file(path)?)?, key_id))
+        let bytes = Zeroizing::new(decode_key_material(&read_key_file(path)?)?);
+        Ok(Self::from_bytes(*bytes, key_id))
     }
 
-    pub fn from_bytes(bytes: [u8; MASTER_KEY_BYTES], key_id: impl Into<String>) -> Self {
-        Self {
-            bytes,
+    pub fn from_bytes(mut bytes: [u8; MASTER_KEY_BYTES], key_id: impl Into<String>) -> Self {
+        let key = Self {
+            bytes: Zeroizing::new(bytes),
             key_id: key_id.into(),
-        }
+        };
+        bytes.zeroize();
+        key
     }
 
     /// Load from `RP_MASTER_KEY` (hex), `RP_MASTER_KEY_FILE`, or `/etc/rustpanel/master.key`.
     pub fn from_environment() -> Result<Self, String> {
         if let Ok(hex_value) = env::var(ENV_KEY) {
-            let bytes = decode_key_material(&hex_value)?;
+            let hex_value = Zeroizing::new(hex_value);
+            let bytes = Zeroizing::new(decode_key_material(&hex_value)?);
             let key_id = env::var(ENV_KEY_ID).unwrap_or_else(|_| derive_key_id(&bytes));
-            return Ok(Self::from_bytes(bytes, key_id));
+            return Ok(Self::from_bytes(*bytes, key_id));
         }
 
         let path = env::var(ENV_KEY_FILE)
@@ -52,9 +57,9 @@ impl MasterKey {
         }
 
         let material = read_key_file(&path)?;
-        let bytes = decode_key_material(&material)?;
+        let bytes = Zeroizing::new(decode_key_material(&material)?);
         let key_id = env::var(ENV_KEY_ID).unwrap_or_else(|_| derive_key_id(&bytes));
-        Ok(Self::from_bytes(bytes, key_id))
+        Ok(Self::from_bytes(*bytes, key_id))
     }
 
     pub fn bytes(&self) -> &[u8; MASTER_KEY_BYTES] {
@@ -66,7 +71,7 @@ impl MasterKey {
     }
 }
 
-fn read_key_file(path: &Path) -> Result<String, String> {
+fn read_key_file(path: &Path) -> Result<Zeroizing<String>, String> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -94,7 +99,7 @@ fn read_key_file(path: &Path) -> Result<String, String> {
             return Err("Master key file must be owned by the process user with mode 0600".into());
         }
     }
-    let mut raw = Vec::new();
+    let mut raw = Zeroizing::new(Vec::new());
     file.take(129)
         .read_to_end(&mut raw)
         .map_err(|_| "Cannot read master key file".to_owned())?;
@@ -103,15 +108,15 @@ fn read_key_file(path: &Path) -> Result<String, String> {
     }
     // Prefer hex text; also accept raw 32-byte files.
     if raw.len() == MASTER_KEY_BYTES && !looks_like_hex_text(&raw) {
-        return Ok(hex_encode(&raw));
+        return Ok(Zeroizing::new(hex_encode(&raw)));
     }
-    let text = String::from_utf8(raw).map_err(|_| {
+    let text = std::str::from_utf8(&raw).map_err(|_| {
         format!(
             "Master key file {} must be UTF-8 hex or exactly {MASTER_KEY_BYTES} raw bytes",
             path.display()
         )
     })?;
-    Ok(text.trim().to_owned())
+    Ok(Zeroizing::new(text.trim().to_owned()))
 }
 
 fn looks_like_hex_text(raw: &[u8]) -> bool {
@@ -135,7 +140,7 @@ fn decode_key_material(value: &str) -> Result<[u8; MASTER_KEY_BYTES], String> {
     if !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("{ENV_KEY} must be hexadecimal"));
     }
-    let decoded = hex_decode(trimmed)?;
+    let decoded = Zeroizing::new(hex_decode(trimmed)?);
     let mut bytes = [0u8; MASTER_KEY_BYTES];
     bytes.copy_from_slice(&decoded);
     // Reject obviously weak all-zero keys.

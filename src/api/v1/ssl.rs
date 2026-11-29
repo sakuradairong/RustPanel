@@ -906,100 +906,69 @@ pub struct UploadCertBody {
 }
 
 /// POST /api/v1/ssl/upload — upload existing certificate and private key
-pub async fn upload_certificate(user: AuthUser, pool: web::Data<DBPool>, body: web::Json<UploadCertBody>) -> HttpResponse {
-    // Cert lifecycle is role-driven (operator holds cert:issue/deploy);
-    // admin-only gating would make the seeded operator perms unreachable.
-    if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
-        return err.error_response();
+pub async fn upload_certificate(
+    user: AuthUser,
+    pool: web::Data<DBPool>,
+    key: Option<web::Data<crate::secrets::MasterKey>>,
+    body: web::Json<UploadCertBody>,
+) -> Result<HttpResponse, actix_web::Error> {
+    use crate::changes::Error;
+    use zeroize::Zeroizing;
+    rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE)?;
+    if !crate::compose::project_id(&body.name) || body.cert.len() > 16384 || body.key.len() > 16384
+    {
+        return Err(Error::new(400, "invalid certificate name or size").into());
     }
-    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
-        return err.error_response();
-    }
-
-    let cert_dir = format!("{}/certificates/{}", MANAGED_CERTBOT_DIR, body.name);
-    let _ = tokio::fs::create_dir_all(&cert_dir).await;
-
-    let cert_path = format!("{}/fullchain.pem", cert_dir);
-    let key_path = format!("{}/privkey.pem", cert_dir);
-
-    // Validate cert PEM
-    if !body.cert.contains("-----BEGIN") || !body.cert.contains("-----END") {
-        return HttpResponse::BadRequest().json(ResponseStructureError {
-            success: false, code: 400,
-            message: String::from("Invalid certificate format: must be PEM"),
-        });
-    }
-    if !body.key.contains("-----BEGIN") || !body.key.contains("-----END") {
-        return HttpResponse::BadRequest().json(ResponseStructureError {
-            success: false, code: 400,
-            message: String::from("Invalid private key format: must be PEM"),
-        });
-    }
-
-    if let Err(e) = tokio::fs::write(&cert_path, &body.cert).await {
-        return HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false, code: 500,
-            message: format!("Failed to write certificate: {}", e),
-        });
-    }
-    if let Err(e) = tokio::fs::write(&key_path, &body.key).await {
-        let _ = tokio::fs::remove_file(&cert_path).await;
-        return HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false, code: 500,
-            message: format!("Failed to write private key: {}", e),
-        });
-    }
-
-    // Verify with openssl
-    let output = Command::new("openssl")
-        .args(["x509", "-noout", "-subject", "-dates", "-in", &cert_path])
-        .output().await;
-
-    let info = match output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let lines: Vec<&str> = stdout.lines().collect();
-            serde_json::json!({
-                "subject": lines.get(0).unwrap_or(&"").to_string(),
-                "dates": lines.get(1).or(lines.get(0)).unwrap_or(&"").to_string(),
-            })
+    let key = match key {
+        Some(k) => k.get_ref().clone(),
+        None => crate::secrets::MasterKey::from_environment()
+            .map_err(|_| Error::new(503, "business KEK unavailable"))?,
+    };
+    let body = body.into_inner();
+    let (secret_id, secret_ref) = web::block(move || {
+        let cert = openssl::x509::X509::from_pem(body.cert.as_bytes())
+            .map_err(|_| Error::new(400, "invalid certificate PEM"))?;
+        // Never let OpenSSL open an interactive password prompt for encrypted PEM.
+        let private = openssl::pkey::PKey::private_key_from_pem_callback(body.key.as_bytes(), |_| Ok(0))
+            .map_err(|_| Error::new(400, "invalid private key PEM"))?;
+        let public = cert
+            .public_key()
+            .map_err(|_| Error::new(400, "invalid certificate public key"))?;
+        if !private.public_eq(&public) {
+            return Err(Error::new(400, "certificate and private key do not match"));
         }
-        _ => serde_json::json!({"note": "could not verify certificate details"}),
-    };
-
-    // Check if key matches cert
-    let key_check = Command::new("openssl")
-        .args(["pkey", "-in", &key_path, "-pubout"])
-        .output().await;
-    let cert_pubkey = Command::new("openssl")
-        .args(["x509", "-in", &cert_path, "-pubkey", "-noout"])
-        .output().await;
-
-    let key_match = if let (Ok(k), Ok(c)) = (key_check, cert_pubkey) {
-        k.stdout == c.stdout
-    } else {
-        false
-    };
-
-    if !key_match {
-        let _ = tokio::fs::remove_file(&cert_path).await;
-        let _ = tokio::fs::remove_file(&key_path).await;
-        return HttpResponse::BadRequest().json(ResponseStructureError {
-            success: false, code: 400,
-            message: String::from("Private key does not match certificate"),
-        });
-    }
-
-    HttpResponse::Ok().json(ResponseStructure {
-        success: true, code: 200,
-        message: String::from("Certificate uploaded successfully"),
-        data: Some(serde_json::json!({
-            "name": body.name,
-            "cert_path": cert_path,
-            "key_path": key_path,
-            "info": info,
-        })),
+        // Both PEM values are encrypted together; no persistent privkey.pem, argv or logs.
+        #[derive(Serialize)]
+        struct Bundle<'a> {
+            certificate: &'a str,
+            private_key: &'a str,
+        }
+        let payload = Zeroizing::new(
+            serde_json::to_vec(&Bundle {
+                certificate: &body.cert,
+                private_key: &body.key,
+            })
+            .map_err(|_| Error::new(400, "invalid TLS bundle"))?,
+        );
+        crate::secrets::business::store(
+            pool.get_ref(),
+            &key,
+            user.id,
+            "tls",
+            &format!("tls/{}", body.name),
+            &payload,
+        )
     })
+    .await
+    .map_err(|_| Error::new(503, "certificate worker unavailable"))??;
+    Ok(HttpResponse::Created()
+        .json(serde_json::json!({"secret_id":secret_id,"secret_ref":secret_ref})))
+}
+impl Drop for UploadCertBody {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+    }
 }
 
 // ── Self-Signed Certificate ──

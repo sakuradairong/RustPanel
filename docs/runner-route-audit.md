@@ -1,6 +1,6 @@
-# CP0 切片 #2/#3/#4：API 路由与宿主调用审计（RP-07/12/09/27）
+# CP0 切片 #2/#3/#4/#6：API 路由与宿主调用审计（RP-07/12/09/27）
 
-范围为 `src/api/route.rs::v1()` 注册的全部 102 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
+范围为 `src/api/route.rs::v1()` 注册的全部 103 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
 
 `AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。Changes/Jobs 按资源要求 systemd 的 service:write 或 Nginx 的 site:write；包括 GET 查询、reconcile 和 cancel。Nginx discover/adopt 同样要求 site:write，不向 Viewer 增加权限。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
 
@@ -89,7 +89,7 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 | POST | /api/v1/ssl/renew/{domain} | ssl::renew_certificate | cert:issue | yes | closed | find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes | RP-07 + RP-08 secret_ref/ACME; #4 deploy |
 | POST | /api/v1/ssl/deploy | ssl::deploy_certificate | cert:deploy | yes | closed | find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes | RP-07 + RP-08 secret_ref/ACME; #4 deploy |
 | POST | /api/v1/ssl/setup | ssl::setup_certbot | cert:deploy | yes | closed | find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes | RP-07 + RP-08 secret_ref/ACME; #4 deploy |
-| POST | /api/v1/ssl/upload | ssl::upload_certificate | cert:issue | yes | closed | find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes | RP-07 + RP-08 secret_ref/ACME; #4 deploy |
+| POST | /api/v1/ssl/upload | ssl::upload_certificate | cert:issue | no (encrypted control DB) | control | in-memory TLS verification → AES-GCM secrets → secret_ref | RP-08 managed TLS deployment / ACME jobs VM |
 | POST | /api/v1/ssl/self-signed | ssl::self_signed_certificate | cert:issue | yes | closed | find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes | RP-07 + RP-08 secret_ref/ACME; #4 deploy |
 | GET | /api/v1/monitor | monitor::monitor_sse | session-bound one-time ticket or Bearer | no | read | SQLite SSE ticket; sysinfo stream | RP-12/jobs SSE |
 | POST | /api/v1/monitor/tickets | monitor::issue_sse_ticket | AuthUser + ticket quota | no | control | SQLite SSE ticket; sysinfo stream | RP-12/jobs SSE |
@@ -111,13 +111,14 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 
 部署样例见 [panel unit](../deploy/rustpanel.service.example)、[runner unit](../deploy/rp-runner.service.example) 和 [协议/部署说明](runner-protocol.md)。尚未在 Ubuntu 24.04 原生 VM 验收 root:rustpanel 跨 UID/GID、docker deny、systemd hardening、真实 systemd/firewall 命令、策略越权和业务健康；本清单与无害 fixture 集成测试只构成源码/测试证据，不宣称切片 #2 的 VM DoD 或 CP0 已完成。
 
-| POST | /api/v1/changes/preview | changes::preview | service:write (systemd) / site:write (Nginx) | no | socket | RBAC -> read-only runner observe/hash/policy -> expiring typed plan | RP-12/09/27; native VM acceptance |
-| POST | /api/v1/changes/apply | changes::apply | service:write (systemd) / site:write (Nginx) | yes (async job) | socket | RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction | RP-12/09/27; native VM acceptance |
-| GET | /api/v1/changes/{id} | changes::get_change | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> persisted change/plan/job | RP-12/09/27; native VM acceptance |
-| GET | /api/v1/jobs/{id} | changes::get_job | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> persisted state/result/events | RP-12/09/27; native VM acceptance |
-| POST | /api/v1/jobs/{id}/reconcile | changes::reconcile | service:write (systemd) / site:write (Nginx) | no | socket | RBAC -> reconciling -> runner inspect only -> durable evidence | RP-12/09/27; native VM acceptance |
-| POST | /api/v1/jobs/{id}/cancel | changes::cancel | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> queued cancellation or running cancellation request | RP-12/09/27; native VM acceptance |
+| POST | /api/v1/changes/preview | changes::preview | service:write / site:write / docker:write by resource | no | socket | RBAC -> read-only runner observe/hash/policy -> expiring typed plan | RP-12/18/30 VM recovery and health acceptance |
+| POST | /api/v1/changes/apply | changes::apply | service:write / site:write / docker:write by resource | yes (async job) | socket | RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction | RP-12/18/30 VM recovery and health acceptance |
+| GET | /api/v1/changes/{id} | changes::get_change | service:write / site:write / docker:write by resource | no | control | RBAC -> persisted change/plan/job | RP-12/18/30 VM recovery and health acceptance |
+| GET | /api/v1/jobs/{id} | changes::get_job | service:write / site:write / docker:write by resource | no | control | RBAC -> persisted state/result/events | RP-12/18/30 VM recovery and health acceptance |
+| POST | /api/v1/jobs/{id}/reconcile | changes::reconcile | service:write / site:write / docker:write by resource | no | socket | RBAC -> reconciling -> runner inspect only -> durable evidence | RP-12/18/30 VM recovery and health acceptance |
+| POST | /api/v1/jobs/{id}/cancel | changes::cancel | service:write / site:write / docker:write by resource | no | control | RBAC -> queued cancellation or running cancellation request | RP-12/18/30 VM recovery and health acceptance |
 | GET | /api/v1/webserver/managed/{name}/discover | webserver::discover_managed | site:write | no | socket | RBAC -> runner observe_nginx allowlist/hash/source; no journal or host write | RP-27; native Nginx VM acceptance |
 | POST | /api/v1/webserver/managed/{name}/adopt | webserver::adopt_managed | site:write | no | socket | RBAC -> runner observe hash -> explicit baseline/version/audit transaction; no host write | RP-27; native Nginx VM acceptance |
 
 Nginx 受管写仅走 Changes/Jobs：runner 独立渲染、验证候选、原子发布/fsync、reload、loopback probe；失败回滚配置并验证恢复。旧自由配置、独立 reload 和 symlink enable/disable 路由继续关闭，避免绕过 drift/租约。discover/adopt 不执行 nginx 命令、不写宿主或 journal；adopt 明确提交 observed_hash，只写控制库基线/版本/审计。
+| POST | /api/v1/compose/{project}/credentials | compose::credential | docker:write | no (encrypted control DB) | control | immutable project credential → AES-GCM secrets → secret_ref | RP-08/18/30 VM key provisioning |

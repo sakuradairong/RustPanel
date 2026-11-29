@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     privileged::journal,
-    secrets::{decrypt, MasterKey, SealedSecret},
+    secrets::{decrypt_guarded as decrypt, MasterKey, SealedSecret},
 };
 use serde_json::{json, Value};
 use std::{os::fd::AsRawFd, time::Instant};
@@ -65,7 +65,7 @@ fn verify_secrets(verified: &Verified, kek_file: Option<&Path>) -> Result<u64> {
         if sealed.key_id != key.key_id() {
             return fail("secret key reference mismatch");
         }
-        let mut plaintext = decrypt(
+        let plaintext = decrypt(
             &key,
             &row.get::<_, String>(0)?,
             &row.get::<_, String>(1)?,
@@ -74,7 +74,7 @@ fn verify_secrets(verified: &Verified, kek_file: Option<&Path>) -> Result<u64> {
         .map_err(|_| {
             std::io::Error::other("KEK verification failed: wrong key or corrupt protected secret")
         })?;
-        plaintext.fill(0);
+        drop(plaintext);
         verified_count += 1;
     }
     Ok(verified_count)

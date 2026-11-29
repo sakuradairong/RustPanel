@@ -45,7 +45,15 @@ impl Runner {
                 self.policy.prepare_observe(unit)?;
             }
         }
+        if let super::Action::Compose { project, .. } = &request.action {
+            if Some(self.observe_compose(project)?.revision) != request.expected_revision {
+                return Err(ProtocolError::new(ErrorCode::Conflict, "Compose baseline drift"));
+            }
+        }
         self.preconditions(request)
+    }
+    pub fn observe_compose(&self, project: &str) -> Result<super::compose::ComposeObservation, ProtocolError> {
+        super::compose::observe(&self.policy, project, self.journal.generation(&format!("compose:{project}")))
     }
     pub fn observe_nginx(
         &self,
@@ -167,6 +175,15 @@ impl Runner {
         }
         let prepared = self.policy.prepare(&request)?;
         self.preconditions(&request)?;
+        if let super::Action::Compose { project, spec, secret, verb } = &request.action {
+            let context = super::compose::prepare(&self.policy, project, Some(spec), secret.as_ref())?;
+            if Some(self.observe_compose(project)?.revision) != request.expected_revision {
+                return Err(ProtocolError::new(ErrorCode::Conflict, "Compose baseline drift"));
+            }
+            self.journal.accept(&request, peer_uid)?;
+            let result = super::compose::execute(context, prepared, &request, peer_uid, *verb, spec, secret.as_ref()).await;
+            return Ok(self.complete(&request, peer_uid, result));
+        }
         if let super::Action::NginxPublish { site, spec } = &request.action {
             if Some(self.observe_nginx(site)?.observed_hash) != request.expected_revision {
                 return Err(ProtocolError::new(
@@ -250,10 +267,10 @@ pub(crate) async fn execute(
     let pid = child.id();
     let mut stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut out_buffer = [0; 4096];
-    let mut err_buffer = [0; 4096];
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    let mut err = zeroize::Zeroizing::new(Vec::new());
+    let mut out_buffer = zeroize::Zeroizing::new([0; 4096]);
+    let mut err_buffer = zeroize::Zeroizing::new([0; 4096]);
     let mut out_done = false;
     let mut err_done = false;
     let mut status = None;
@@ -265,12 +282,12 @@ pub(crate) async fn execute(
         }
         tokio::select! {
             _ = &mut deadline => break Some("deadline exceeded; side effects require reconciliation"),
-            read = stdout.read(&mut out_buffer), if !out_done => match read {
+            read = stdout.read(&mut *out_buffer), if !out_done => match read {
                 Ok(0) => out_done = true,
                 Ok(n) => { if out.len() + err.len() + n > request.output_limit { break Some("combined output limit exceeded; side effects require reconciliation"); } out.extend_from_slice(&out_buffer[..n]); },
                 Err(_) => break Some("stdout read failed"),
             },
-            read = stderr.read(&mut err_buffer), if !err_done => match read {
+            read = stderr.read(&mut *err_buffer), if !err_done => match read {
                 Ok(0) => err_done = true,
                 Ok(n) => { if out.len() + err.len() + n > request.output_limit { break Some("combined output limit exceeded; side effects require reconciliation"); } err.extend_from_slice(&err_buffer[..n]); },
                 Err(_) => break Some("stderr read failed"),

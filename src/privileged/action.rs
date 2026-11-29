@@ -27,6 +27,12 @@ impl SystemctlVerb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Compose {
+        project: String,
+        verb: crate::compose::ComposeVerb,
+        spec: crate::compose::ComposeSpec,
+        secret: Option<crate::secrets::SecretRecord>,
+    },
     NginxPublish {
         site: String,
         spec: crate::models::webserver::nginx::NginxSpec,
@@ -56,6 +62,7 @@ pub enum Action {
 impl Action {
     pub fn resource(&self) -> String {
         match self {
+            Self::Compose { project, .. } => format!("compose:{project}"),
             Self::NginxPublish { site, .. } => format!("nginx:{site}"),
             Self::Systemctl {
                 unit: Some(unit), ..
@@ -67,6 +74,12 @@ impl Action {
 
     pub fn id(&self) -> &'static str {
         match self {
+            Self::Compose { verb, .. } => match verb {
+                crate::compose::ComposeVerb::Validate => "compose.validate",
+                crate::compose::ComposeVerb::Deploy => "compose.deploy",
+                crate::compose::ComposeVerb::Stop => "compose.stop",
+                crate::compose::ComposeVerb::HealthCheck => "compose.health_check",
+            },
             Self::NginxPublish { .. } => "nginx.publish",
             Self::IptablesList => "iptables.list",
             Self::UfwStatus => "ufw.status",
@@ -86,7 +99,7 @@ impl Action {
     /// Default wall-clock timeout for this action.
     pub fn timeout_ms(&self) -> u64 {
         match self {
-            Self::NginxPublish { .. } => 60_000,
+            Self::Compose { .. } | Self::NginxPublish { .. } => 60_000,
             Self::Systemctl {
                 verb: SystemctlVerb::Start | SystemctlVerb::Stop | SystemctlVerb::Restart,
                 ..

@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::service::db::DBPool;
 
 /// Product binary expects this schema version after a successful migrate.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 10;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 11;
 
 /// Bookkeeping table for applied migrations. Created outside numbered SQL so the
 /// runner can always inspect history even on a blank database.
@@ -103,6 +103,7 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("sql/009_changes_jobs.sql"),
     },
     Migration { version: 10, name: "010_managed_resources", sql: include_str!("sql/010_managed_resources.sql") },
+    Migration { version: 11, name: "011_compose_resources", sql: include_str!("sql/011_compose_resources.sql") },
 ];
 
 #[derive(QueryableByName)]
@@ -514,6 +515,37 @@ mod tests {
             .is_empty());
     }
     #[test]
+    fn schema_ten_upgrade_retains_resources_versions_jobs_events_and_secret_ciphertext() {
+        let file=NamedTempFile::new().unwrap(); let pool=pool_for(file.path());
+        let mut conn=pool.get().unwrap();
+        conn.batch_execute("PRAGMA foreign_keys=ON;").unwrap();
+        conn.batch_execute(ENSURE_MIGRATIONS_TABLE).unwrap();
+        for migration in &MIGRATIONS[..10] {
+            conn.batch_execute(migration.sql).unwrap();
+            record_migration(&mut conn,migration,&checksum(migration.sql)).unwrap();
+        }
+        let before=applied_versions(&mut conn).unwrap();
+        conn.batch_execute("INSERT INTO managed_resources VALUES('demo','nginx_site','managed','rustpanel',4,'spec','observed','{}','/sites/demo.conf','explicit_adopt','original',1,0);
+            INSERT INTO managed_config_versions VALUES('demo',4,'observed','spec','original','explicit_adopt',NULL,0);
+            INSERT INTO change_plans VALUES('p','c','nginx_site','demo','nginx_publish','observed','hash','[]','{}','configuration_only',0,'applied',1,0);
+            INSERT INTO changes VALUES('c','p','hash','key','unknown',1,0);").unwrap();
+        let intent=crate::audit::begin_intent_conn(&mut conn,crate::audit::IntentSpec{operation_id:"migration-11".into(),actor_id:None,request_id:None,action:"nginx.publish".into(),resource:Some("nginx:demo".into()),params:serde_json::json!({}),ip:None}).unwrap();
+        sql_query("INSERT INTO jobs(job_id,change_id,operation_id,resource_key,lease_generation,state,detail,request_json,audit_intent_id,created_at,updated_at) VALUES('j','c','migration-11','nginx:demo',9,'unknown','retained','{}',?,0,0)").bind::<BigInt,_>(intent.id).execute(&mut conn).unwrap();
+        conn.batch_execute("INSERT INTO resource_leases VALUES('nginx:demo',9,'j',0); UPDATE sqlite_sequence SET seq=50 WHERE name='job_events';").unwrap();
+        let key=crate::secrets::MasterKey::from_bytes([7;32],"upgrade-key");
+        crate::secrets::put_secret(&mut conn,&key,"tls","certificate",b"private-key").unwrap();
+        let sealed=crate::secrets::load_record(&mut conn,"certificate").unwrap();
+        drop(conn);assert_eq!(migrate(&pool).unwrap(),11);
+        let mut conn=pool.get().unwrap();
+        assert_eq!(&applied_versions(&mut conn).unwrap()[..10],before);
+        assert_eq!(crate::secrets::load_record(&mut conn,"certificate").unwrap(),sealed);
+        let count:CountRow=sql_query("SELECT COUNT(*) AS count FROM managed_resources r JOIN managed_config_versions v USING(resource_id,revision) JOIN change_plans p ON p.resource_id=r.resource_id JOIN changes c USING(plan_id) JOIN jobs j USING(change_id) JOIN job_events e USING(job_id) JOIN resource_leases l ON l.holder_job_id=j.job_id WHERE r.revision=4 AND v.config='original' AND j.state='unknown' AND l.generation=9").get_result(&mut conn).unwrap();assert_eq!(count.count,1);
+        conn.batch_execute("UPDATE jobs SET state='reconciling' WHERE job_id='j';").unwrap();
+        let count:CountRow=sql_query("SELECT COUNT(*) AS count FROM job_events WHERE sequence=51 AND state='reconciling'").get_result(&mut conn).unwrap();assert_eq!(count.count,1);
+        let violations=sql_query("SELECT COUNT(*) AS count FROM pragma_foreign_key_check").get_result::<CountRow>(&mut conn).unwrap();assert_eq!(violations.count,0);
+        conn.batch_execute("UPDATE schema_migrations SET checksum='bad-eleven' WHERE version=11;").unwrap();drop(conn);assert!(migrate(&pool).is_err());
+    }
+    #[test]
     fn schema_nine_upgrade_preserves_live_plan_references_and_all_checksums() {
         let file = NamedTempFile::new().unwrap();
         let pool = pool_for(file.path());
@@ -536,7 +568,7 @@ mod tests {
             .bind::<BigInt,_>(intent.id).execute(&mut conn).unwrap();
         conn.batch_execute("INSERT INTO resource_leases VALUES('service:demo.service',7,'j',0);").unwrap();
         drop(conn);
-        assert_eq!(migrate(&pool).unwrap(),10);
+        assert_eq!(migrate(&pool).unwrap(),EXPECTED_SCHEMA_VERSION);
         let mut conn=pool.get().unwrap();
         assert_eq!(&applied_versions(&mut conn).unwrap()[..9],before);
         let count:CountRow=sql_query("SELECT COUNT(*) AS count FROM changes c JOIN change_plans p ON p.plan_id=c.plan_id WHERE c.change_id='c' AND p.resource_kind='systemd_unit'").get_result(&mut conn).unwrap();

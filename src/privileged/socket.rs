@@ -122,6 +122,7 @@ impl RunnerServer {
             ));
         }
         let response = match request.command {
+            Command::ObserveCompose { project } => Response::ComposeObservation { observation: self.runner.observe_compose(&project)? },
             Command::ObserveNginx { site } => Response::NginxObservation {
                 observation: self.runner.observe_nginx(&site)?,
             },
@@ -160,6 +161,12 @@ pub struct RunnerClient {
     server_uid: u32,
 }
 impl RunnerClient {
+    pub async fn observe_compose(&self, project: &str) -> Result<super::compose::ComposeObservation, ProtocolError> {
+        match self.call(Command::ObserveCompose { project: project.into() }, IO_TIMEOUT_MS*2).await? {
+            Response::ComposeObservation { observation } if observation.project==project => Ok(observation),
+            _ => Err(transport("unexpected Compose observation")),
+        }
+    }
     pub async fn observe_nginx(&self, site: &str) -> Result<NginxObservation, ProtocolError> {
         match self
             .call(

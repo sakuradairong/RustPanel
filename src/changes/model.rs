@@ -146,6 +146,17 @@ impl Plan {
         )
     }
     pub fn action(&self) -> Result<Action, Error> {
+        if self.resource_kind == "compose_project" {
+            let pre: super::compose::Preconditions = serde_json::from_str(&self.preconditions_json)
+                .map_err(|_| Error::new(503, "invalid stored Compose plan"))?;
+            return Ok(Action::Compose {
+                project: self.resource_id.clone(),
+                verb: crate::compose::ComposeVerb::parse(&self.action_kind)
+                    .map_err(|e| Error::new(503, e))?,
+                spec: pre.spec,
+                secret: None,
+            });
+        }
         if self.resource_kind == "nginx_site" {
             let pre: super::nginx::Preconditions =
                 serde_json::from_str(&self.preconditions_json)

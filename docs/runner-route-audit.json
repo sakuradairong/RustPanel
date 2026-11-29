@@ -774,10 +774,10 @@
     "path": "/api/v1/ssl/upload",
     "handler": "ssl::upload_certificate",
     "permission": "cert:issue",
-    "host_write": "yes",
-    "runner_mode": "closed",
-    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
-    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+    "host_write": "no (encrypted control DB)",
+    "runner_mode": "control",
+    "legacy_path": "in-memory TLS verification → AES-GCM secrets → secret_ref",
+    "next_slice": "RP-08 managed TLS deployment / ACME jobs VM"
   },
   {
     "method": "POST",
@@ -943,61 +943,61 @@
     "method": "POST",
     "path": "/api/v1/changes/preview",
     "handler": "changes::preview",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "no",
     "runner_mode": "socket",
     "legacy_path": "RBAC -> read-only runner observe/hash/policy -> expiring typed plan",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/changes/apply",
     "handler": "changes::apply",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "yes (async job)",
     "runner_mode": "socket",
     "legacy_path": "RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "GET",
     "path": "/api/v1/changes/{id}",
     "handler": "changes::get_change",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> persisted change/plan/job",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "GET",
     "path": "/api/v1/jobs/{id}",
     "handler": "changes::get_job",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> persisted state/result/events",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/jobs/{id}/reconcile",
     "handler": "changes::reconcile",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "no",
     "runner_mode": "socket",
     "legacy_path": "RBAC -> reconciling -> runner inspect only -> durable evidence",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/jobs/{id}/cancel",
     "handler": "changes::cancel",
-    "permission": "service:write (systemd) / site:write (Nginx)",
+    "permission": "service:write / site:write / docker:write by resource",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> queued cancellation or running cancellation request",
-    "next_slice": "RP-12/09/27; native VM acceptance"
+    "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
     "method": "GET",
@@ -1018,5 +1018,15 @@
     "runner_mode": "socket",
     "legacy_path": "RBAC -> runner observe hash -> explicit baseline/version/audit transaction; no host write",
     "next_slice": "RP-27; native Nginx VM acceptance"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/compose/{project}/credentials",
+    "handler": "compose::credential",
+    "permission": "docker:write",
+    "host_write": "no (encrypted control DB)",
+    "runner_mode": "control",
+    "legacy_path": "immutable project credential → AES-GCM secrets → secret_ref",
+    "next_slice": "RP-08/18/30 VM key provisioning"
   }
 ]

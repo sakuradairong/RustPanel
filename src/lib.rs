@@ -31,3 +31,5 @@ pub mod backup;
 
 #[cfg(target_os = "linux")]
 pub mod changes;
+#[cfg(target_os = "linux")]
+pub mod compose;

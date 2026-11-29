@@ -4,13 +4,16 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use super::kek::{MasterKey, MASTER_KEY_BYTES};
 
 const NONCE_LEN: usize = 12;
 
 /// Persisted ciphertext bundle (no plaintext fields).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SealedSecret {
     pub ciphertext: Vec<u8>,
     pub nonce: Vec<u8>,
@@ -36,12 +39,13 @@ pub fn encrypt(
     name: &str,
     plaintext: &[u8],
 ) -> Result<SealedSecret, String> {
-    let mut dek = [0u8; MASTER_KEY_BYTES];
-    rand::thread_rng().fill_bytes(&mut dek);
+    let mut dek = Zeroizing::new([0u8; MASTER_KEY_BYTES]);
+    rand::thread_rng().fill_bytes(&mut *dek);
     let data_nonce = random_nonce();
     let aad = aad_bytes(purpose, name);
 
-    let data_cipher = Aes256Gcm::new_from_slice(&dek).map_err(|_| "Invalid DEK".to_owned())?;
+    let data_cipher =
+        Aes256Gcm::new_from_slice(dek.as_ref()).map_err(|_| "Invalid DEK".to_owned())?;
     let ciphertext = data_cipher
         .encrypt(
             Nonce::from_slice(&data_nonce),
@@ -69,27 +73,33 @@ pub fn encrypt(
 }
 
 /// Decrypt a sealed secret using the provided KEK (must match `sealed.key_id` material).
-pub fn decrypt(
+pub fn decrypt_guarded(
     kek: &MasterKey,
     purpose: &str,
     name: &str,
     sealed: &SealedSecret,
-) -> Result<Vec<u8>, String> {
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if sealed.key_id != kek.key_id() {
+        return Err("Secret key_id does not match KEK".into());
+    }
     if sealed.nonce.len() != NONCE_LEN || sealed.wrap_nonce.len() != NONCE_LEN {
         return Err("Sealed secret has invalid nonce length".into());
     }
 
     let wrap_cipher =
         Aes256Gcm::new_from_slice(kek.bytes()).map_err(|_| "Invalid KEK".to_owned())?;
-    let dek = wrap_cipher
-        .decrypt(
-            Nonce::from_slice(&sealed.wrap_nonce),
-            sealed.wrapped_dek.as_ref(),
-        )
-        .map_err(|_| "Failed to unwrap DEK (wrong master key or corrupt blob)".to_owned())?;
+    let dek = Zeroizing::new(
+        wrap_cipher
+            .decrypt(
+                Nonce::from_slice(&sealed.wrap_nonce),
+                sealed.wrapped_dek.as_ref(),
+            )
+            .map_err(|_| "Failed to unwrap DEK (wrong master key or corrupt blob)".to_owned())?,
+    );
 
     let aad = aad_bytes(purpose, name);
-    let data_cipher = Aes256Gcm::new_from_slice(&dek).map_err(|_| "Invalid DEK".to_owned())?;
+    let data_cipher =
+        Aes256Gcm::new_from_slice(dek.as_ref()).map_err(|_| "Invalid DEK".to_owned())?;
     data_cipher
         .decrypt(
             Nonce::from_slice(&sealed.nonce),
@@ -98,22 +108,42 @@ pub fn decrypt(
                 aad: &aad,
             },
         )
+        .map(Zeroizing::new)
         .map_err(|_| "Failed to decrypt secret (tampered or wrong purpose/name)".to_owned())
 }
 
+/// Compatibility API. Business callers use `decrypt_guarded` to clear plaintext on drop.
+pub fn decrypt(
+    kek: &MasterKey,
+    purpose: &str,
+    name: &str,
+    sealed: &SealedSecret,
+) -> Result<Vec<u8>, String> {
+    decrypt_guarded(kek, purpose, name, sealed).map(|v| v.to_vec())
+}
+
 /// Re-wrap an existing DEK under `new_kek` without changing ciphertext.
-pub fn rewrap(old_kek: &MasterKey, new_kek: &MasterKey, sealed: &SealedSecret) -> Result<SealedSecret, String> {
+pub fn rewrap(
+    old_kek: &MasterKey,
+    new_kek: &MasterKey,
+    sealed: &SealedSecret,
+) -> Result<SealedSecret, String> {
+    if sealed.key_id != old_kek.key_id() {
+        return Err("Secret key_id does not match old KEK".into());
+    }
     if sealed.wrap_nonce.len() != NONCE_LEN {
         return Err("Sealed secret has invalid wrap nonce length".into());
     }
     let wrap_cipher =
         Aes256Gcm::new_from_slice(old_kek.bytes()).map_err(|_| "Invalid old KEK".to_owned())?;
-    let dek = wrap_cipher
-        .decrypt(
-            Nonce::from_slice(&sealed.wrap_nonce),
-            sealed.wrapped_dek.as_ref(),
-        )
-        .map_err(|_| "Failed to unwrap DEK for rotation".to_owned())?;
+    let dek = Zeroizing::new(
+        wrap_cipher
+            .decrypt(
+                Nonce::from_slice(&sealed.wrap_nonce),
+                sealed.wrapped_dek.as_ref(),
+            )
+            .map_err(|_| "Failed to unwrap DEK for rotation".to_owned())?,
+    );
 
     let wrap_nonce = random_nonce();
     let new_wrap =
@@ -172,7 +202,10 @@ mod tests {
         assert_eq!(rotated.ciphertext, original_ct);
         assert_ne!(rotated.wrapped_dek, sealed.wrapped_dek);
         assert_eq!(rotated.key_id, "new");
-        assert_eq!(decrypt(&new, "db", "pg.admin", &rotated).unwrap(), b"rotate-me");
+        assert_eq!(
+            decrypt(&new, "db", "pg.admin", &rotated).unwrap(),
+            b"rotate-me"
+        );
         assert!(decrypt(&old, "db", "pg.admin", &rotated).is_err());
     }
 }

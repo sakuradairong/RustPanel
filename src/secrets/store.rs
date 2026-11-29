@@ -11,7 +11,8 @@ use super::{
     kek::MasterKey,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretRecord {
     pub id: i32,
     pub name: String,
@@ -126,7 +127,7 @@ pub fn delete_secret(conn: &mut SqliteConnection, name: &str) -> Result<bool, St
     Ok(updated > 0)
 }
 
-fn load_record(conn: &mut SqliteConnection, name: &str) -> Result<SecretRecord, String> {
+pub fn load_record(conn: &mut SqliteConnection, name: &str) -> Result<SecretRecord, String> {
     let rows: Vec<SecretRow> = sql_query(
         "SELECT id, name, purpose, ciphertext, nonce, wrapped_dek, wrap_nonce, key_id
          FROM secrets WHERE name = ?1",

@@ -2,6 +2,7 @@
 //! No DB connection, lock or transaction crosses a runner await.
 mod model;
 pub mod nginx;
+pub mod compose;
 pub(crate) mod store;
 use crate::{
     privileged::{
@@ -121,6 +122,8 @@ impl Changes {
             .await?;
         let generation = if plan.resource_kind == "nginx_site" {
             self.nginx_generation(&plan).await?
+        } else if plan.resource_kind == "compose_project" {
+            self.compose_generation(&plan).await?
         } else {
             let observed = self.runner.observe_unit(&plan.resource_id).await?;
             if observed.revision != plan.expected_revision {
@@ -174,7 +177,7 @@ impl Changes {
     ) -> Result<Job, Error> {
         // Persist only bounded typed evidence, never arbitrary command stdout/stderr.
         let result=result.map(|r|json!({"operation_id":r.operation_id,"request_hash":r.request_hash,"resource":r.resource,
-            "generation":r.generation,"state":r.state,"exit_code":r.exit_code,"unit_state":r.unit_state,"nginx":r.nginx}).to_string());
+            "generation":r.generation,"state":r.state,"exit_code":r.exit_code,"unit_state":r.unit_state,"nginx":r.nginx,"compose":r.compose}).to_string());
         let (id, from, to, detail) = (
             j.job_id.clone(),
             j.state.clone(),
@@ -222,6 +225,71 @@ impl Changes {
                         "unknown"
                     },
                     "runner outcome unconfirmed; lease retained",
+                    Some(&result),
+                )
+                .await;
+        }
+        if let crate::privileged::Action::Compose {
+            project,
+            verb,
+            spec,
+            ..
+        } = &request.action
+        {
+            if result.state == OperationState::Failed {
+                return self
+                    .advance(
+                        &j,
+                        "failed",
+                        "Compose rejected before deployment",
+                        Some(&result),
+                    )
+                    .await;
+            }
+            let verified = result.compose.as_ref().is_some_and(|e| {
+                e.project == *project
+                    && e.verb == *verb
+                    && e.spec_hash == spec.hash()
+                    && Some(&e.before_hash) == request.expected_revision.as_ref()
+                    && e.after_hash
+                        == crate::privileged::compose::after_revision(spec, *verb, &e.before_hash)
+                    && e.verified
+                    && e.volumes_preserved
+            });
+            if !verified || result.state != OperationState::Succeeded {
+                return self
+                    .advance(
+                        &j,
+                        if recovery {
+                            "needs_attention"
+                        } else {
+                            "unknown"
+                        },
+                        "Compose postcondition unconfirmed; lease retained",
+                        Some(&result),
+                    )
+                    .await;
+            }
+            let j = if recovery {
+                j
+            } else {
+                self.advance(
+                    &j,
+                    "verifying",
+                    "verifying durable Compose health and volume-preservation evidence",
+                    Some(&result),
+                )
+                .await?
+            };
+            return self
+                .advance(
+                    &j,
+                    if recovery {
+                        "verified_success"
+                    } else {
+                        "succeeded"
+                    },
+                    "Compose postconditions verified; data is not automatically rolled back",
                     Some(&result),
                 )
                 .await;
@@ -353,6 +421,7 @@ impl Changes {
             let p:Plan=sql_query("SELECT p.* FROM change_plans p JOIN changes c ON c.plan_id=p.plan_id WHERE c.change_id=?").bind::<Text,_>(id).get_result(c)?;
             store::authorize_kind(c,p.created_by,&p.resource_kind)?;
             nginx::check_baseline(c,&p)?;
+            compose::check_baseline(c,&p)?;
             if p.expires_at<=now() {return Err(Error::conflict("plan expired before dispatch"));}
             Ok(())
         }).await;

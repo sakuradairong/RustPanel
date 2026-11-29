@@ -160,7 +160,7 @@ RP-01~RP-13 十一个 PR（#4~#14）按堆叠链逐个评审后合入 `dev`。�
 | #19 RBAC 单一真相 | 移除 legacy authority 回退（无角色行即无权限）；ssl 变更端点改走 \`cert:issue\`/\`cert:deploy\`（operator 权限首次可达）；update_user 事务性已在 #22 完成 | #27 |
 | #21 杂项 | \`verify_sha1\` 常数时间比较（subtle）；\`read_log\` 纳入 managed-root 边界（log roots 默认 runtime/logs + /var/log，可用 RP_LOG_ROOTS 覆盖）+ 20 万行内存上限；CSRF wrong-Origin 拒绝测试；deny advisory ignore 全部加 2027-03-31 期限；备份校验 SQLite URI 路径编码 | #26 |
 
-剩余：#20（secrets 接入业务面）——涉及部署时私钥物化等语义决策，实施计划见 issue #20 评论。
+当时剩余：#20（secrets 接入业务面）。2026-11-30 切片 #6 已接入 PG 部署和 TLS 加密导入，消除“只有测试调用”的遗留；完整 ACME/TLS 发布及 S3 等扩展仍单独追踪，见文末。
 
 ## 第十五批：PR #2 打捞（#28/#29/#30）
 
@@ -176,7 +176,7 @@ RP-01~RP-13 十一个 PR（#4~#14）按堆叠链逐个评审后合入 `dev`。�
 
 ## 接下来
 
-1. #20 secrets 接入业务面（ACME/TLS 私钥改走 secrets 表，计划见 issue #20）。
+1. #20 后续扩展：PG 部署与 TLS 导入已在切片 #6 接入 secrets；ACME/TLS 发布 Jobs 与其他凭据消费者仍待实现。
 2. #31 容器 WebSocket 终端票据化（RP-35 起步）。
 2. RP-07 后续：socket runner / 降权部署。
 3. RP-23 增强：refresh 轮换与会话过期清理任务。
@@ -386,3 +386,35 @@ queued → cancelled
 开发过程中，首轮测试编译发现测试直接引用了 crate-private digest，改为测试侧独立计算 SHA-256；端到端红灯暴露 SQLite NOFOLLOW 会同时拒绝源及 VACUUM 目标的 `/proc/self/fd` 内部别名，修复为源路径由 SQLite 自身检查、仅解析私有暂存文件的内部别名后测试通过；最终 clippy 清除了新增的 unit-expression/type-complexity 诊断。这些开发红灯不计入最终通过数。
 
 **证据边界**：本切片完成本地控制库/受管配置快照、独立校验及离线恢复子集，不等于完整 RP-15/29/43 或 CP0 已生产验证。配置声明未静默、跨资源不原子；SHA-256 不是来源签名；本轮没有 HTTP+PG 业务恢复、S3/restic、密钥托管、生产 Nginx reload、跨 UID 权限验收、断电/磁盘满及真实业务 RTO 报告。坏包/错 schema/错 KEK/锁或 journal 拒绝在目标写入前发生；checkpoint/发布后的 I/O 故障仍需按保留的原目标证据处理，不能宣称所有故障都没有副作用。
+
+## 2026-11-30 CP0/CP1 PR 切片 #6：业务 secrets + 受限 Compose/PG 部署（RP-08/18/30 子集）
+
+基于当前 `feat/cp0-slice5-backup-restore-cli` / `cf7694db79ae66181d150fd4ebebb3486561d0d9`、宿主机已验证的 215 项/schema 10。**代码和无害 fixture 集成闭环已交付，真实 Docker/PG/Ubuntu 24.04 VM 验收仍待上机。** 只新增 `011_compose_resources.sql`，期望 schema **11**，001–010 与 HEAD **10/10 逐字节一致**；未执行 git push 或 git reset --hard。
+
+实施范围：
+
+- `src/secrets/`、`api/v1/compose.rs`、`api/v1/ssl.rs`：PG 凭据和导入的 ACME/TLS 证书私钥正式通过业务 API 进入 AES-256-GCM secrets 表，返回不可变的 project-scoped `secret_ref/secret_id`；在同一短事务完成密文和引用审计。TLS 上传以内存 OpenSSL 核对公私钥，拒绝交互式口令提示，不再创建持久 `privkey.pem`。KEK、DEK、密钥读取中间缓冲/业务解密结果与命令输出使用 zeroize，AES/GCM 相关 feature 同时开启；decrypt/rewrap 严格校验 key_id。新依赖声明均复用 lock 中已有版本（aes/zeroize/openssl），无新增下载包版本。旧 Vec 解密 API 保持兼容，业务/备份走 guarded 解密。
+- `src/compose.rs`：HTTP + PostgreSQL 16 的有限结构化 Compose 子集；panel 和 runner 分别校验，拒绝 privileged/host network/pid/ipc/cap_add/devices/build/exec、宿主 bind、浮动镜像、任意环境和扩展配置。固定 digest/amd64、loopback HTTP、PG 不发布端口、命名数据卷和文件型 secret。root policy 另校验项目/端口/精确镜像 catalog；PG 镜像或 credential 引用升级拒绝，不能将重新建容器当作数据回滚。没有 down/down -v/删除卷动作。
+- `privileged/compose.rs`：接受记录 fsync → 0700 operation 目录/0600 secret 文件 → config validate → 固定 up/stop → 两个服务的镜像/运行/健康后置证据 → 原子 root state → journal result fsync。全部 Docker 原始 stdout/stderr 丢弃并清零，不落日志/journal/API；成功、失败、unknown 均清理操作目录，cleanup 未确认不声称成功。口令不进 argv、环境值或 plain plan。运行中的容器持有其需要的 secret mount inode；文件重建/宿主重启、tmpfs、root key 副本和 signal 崩溃边界在专门文档明确列出。
+- `changes/compose.rs` 与既有 Changes/Jobs：preview 无 Docker/解密/journal 写；apply **202**、hash/时效/基线/密文指纹、幂等/conflict、全局互斥、fencing、授权再校验、queued cancel、unknown/inspect 恢复复用原契约。控制库元数据/版本/审计/释放租约原子提交；结果提交失败和丢 ack 不重跑。`compose_project` 使用独立命名的资源 ID `compose/<project>`；schema 10→11 升级回归保存既有 Nginx 资源/版本、未终结 jobs、事件序号（含高水位）、租约、审计引用、密文和 FK/checksum。
+- `rp backup create/restore-drill` 使用实际业务 API 产生的 PG/TLS secrets 和受管 Compose 元数据：错 KEK 拒绝且无目标写入、正确 KEK 逐条验证/隔离恢复、不启动服务/不覆盖生产、不包含明文 KEK。此处是**控制数据演练**，不冒充 PG 数据卷/逻辑 dump/globals/应用一致恢复。
+- 新增一个凭据导入 HTTP 路由；TLS 上传分类调整为控制库加密操作。Markdown/JSON 路由审计同步 **103/103**。旧直接 Docker、certbot、自由 TLS/Nginx 宿主写入口在 runner 模式保持关闭，未因新接口重新开放。
+
+验证证据（宿主机完整实测，Rust/Cargo **1.88.0**）：
+
+| 命令/核对 | 退出码 | 实际结果 |
+| --- | --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **230/230 全部通过，0 失败，0 忽略** |
+| `cargo test --locked --offline --test compose_secrets_golden_path` | 0 | **14/14**；真实 Actix + SQLite + KEK + Unix socket/Journal + 无害 Docker fixture |
+| `cargo clippy --locked --offline --all-targets` | 0 | 既有 warnings；新增 Compose/secrets/恢复测试无新增诊断 |
+| `python3 scripts/check-runner-route-audit.py` | 0 | **103/103** 完整匹配 |
+| `git diff --check` | 0 | 无空白错误 |
+| 001–010 与 HEAD 二进制比较 | 0 | **10/10** 未变 |
+
+宿主机完整分项：lib **79/79**；admin_transactions **7/7**；backup_restore_cli **27/27**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；compose_secrets_golden_path **14/14**；file_bounds **4/4**；nginx_managed_flow **18/18**；panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。相对原 215 项增加 **15** 项（14 集成 + 1 升级），原有测试场景/断言全部保留，除版本断言与新增 optional policy 字段的构造外未放宽旧测试。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **230/230** 项通过。）
+
+14 项新增集成测试组合覆盖：相同 KEK 材料但不同 key_id 拒绝；危险 Compose 的 panel/runner 双层拒绝（runner 语义用例重新计算合法 request hash，避免仅测试坏 hash）；完整成功/validate/stop；Viewer 全入口 403/撤权；成功/失败/错 KEK/unknown 的文件清理与零明文；真实丢失 fsynced ack 后重启 inspect；控制库 commit 失败后 inspect 完成版本提交；幂等/conflict/fencing；PG image/credential 升级拒绝；跨项目 secret_ref、TLS key mismatch、路径 symlink、入队后 drift；业务 secrets/受管元数据的真实 CLI 备份和隔离演练。Fixture 故意输出口令到 stdout/stderr，验证控制库/WAL（含 plans/audit）、API、runner journal 和恢复包/报告均无明文。
+
+开发红灯与修复：key_id 别名原先可解密，补齐严格比较；fixture 捕获 tempfile 默认目录权限依赖 umask，改为创建时显式 0700；恢复目标最初位于生产源父目录内，被切片 #5 边界正确拒绝，测试改为真正独立目录并断言错 KEK 的实际错误；SSL 上传增加严格未知字段时影响既有“先授权返回 403”的兼容测试，保留该旧入口对附加字段的忽略语义后 security **15/15** 恢复。未绕过任何权限或备份边界。
+
+**范围与后续**：#20 的“secrets 只有测试调用”已消除，PG 有真实运行时消费者、TLS 有正式加密导入/备份验证；受管 TLS 发布、ACME 签发/续期 Jobs 和其他凭据类型仍是后续扩展，不能宣称完整 RP-08 完结。当前备份没有 PG 数据、roles/globals、quiesce 或应用业务关联数据校验；state/journal 与控制库灾备还需匹配恢复。真实 Docker/Compose/PG16、HTTP 探针、非 root/root 跨 UID、临时 secret mount 生命周期/重启、SIGKILL/断电/磁盘满、VM 浏览器及性能均待上机。因此 v0.3 J #6 的 **VM DoD 尚未达成**，不宣布 CP0/CP1 或生产准入完成。部署/API/升级与生命周期详见 [Compose 与业务 secrets](compose-secrets.md)、[runner 协议](runner-protocol.md)、[备份恢复](backup-restore.md)；root policy 见 [Compose 样例](../config/runner-policy-compose.json.example)。

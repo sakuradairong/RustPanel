@@ -241,6 +241,7 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures",
+ "zeroize",
 ]
 
 [[package]]
@@ -255,6 +256,7 @@ dependencies = [
  "ctr",
  "ghash",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -2692,6 +2694,7 @@ dependencies = [
  "actix-service",
  "actix-session",
  "actix-web",
+ "aes",
  "aes-gcm",
  "argon2",
  "base64 0.22.1",
@@ -2710,6 +2713,7 @@ dependencies = [
  "log",
  "log4rs",
  "num_cpus",
+ "openssl",
  "os_info",
  "port_check",
  "r2d2",
@@ -2729,6 +2733,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]

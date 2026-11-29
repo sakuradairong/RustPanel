@@ -190,3 +190,10 @@ V1 添加 `nginx_publish {site,spec}`、`observe_nginx {site}` 和可选 `nginx`
 事务固定请求预算 60 秒，每次 nginx 子命令最多 5 秒/4096 bytes（最多校验、reload、恢复 reload 三次），每次 probe 总计最多 3 秒、单连接 500ms、响应 8192 bytes；加进程退出确认仍在 120 秒租约范围内。这里的 deadline 不代表能硬中断内核中阻塞的文件系统 fsync。候选和临时主配置在确认终结后按 inode 清理；已有同名暂存文件不会被覆盖或删除；未知/恢复失败时保留尚存暂存文件和备份用于人工恢复，不自动清除 journal/fencing 或断言数据已恢复。运行中 cancel 继续是请求，等待 runner 的有界事务/补偿完成；queued cancel 零宿主副作用。
 
 本地集成使用真实 Actix + SQLite + RunnerServer socket + Journal + 临时目录 + HTTP listener，仅 nginx 可执行文件为无害 fixture。它验证协议、存储、控制流与失败处理，不等同于真实 nginx reload/systemd/断电/磁盘满的 Ubuntu VM 验收。
+
+
+## 切片 #6：Compose / secrets 扩展
+
+schema **11** 仅新增 `011_compose_resources.sql`；001–010 不变。完整 API、模板、root policy、KEK、操作文件、部署/重启限制和恢复证据见 [Compose 与业务 secrets](compose-secrets.md)。新增 `observe_compose {project}`（root state hash + journal generation，只读）、typed `Action::Compose` 的 validate/deploy/stop/health_check、`OperationResult.compose`。Compose checked hash 使用域 `compose-checked-v1`，包含固定 spec、密文 envelope、generation/执行预算与 expected_revision。旧 runner 拒绝未知动作/字段，面板不降级或本地回退；已有无 Compose 扩展的请求及 journal 重放保持兼容，新 journal 需匹配 binary。
+
+Compose 原始 stdout/stderr 不写 journal，只有结构化项目/spec hash/基线/动作/健康验证/卷保留证据；命令错误或健康未知不伪装失败回滚。`inspect` 只读取原持久结果，不能把读取当前健康当成旧动作已成功。计划采用 `docker:write`，包括查询、取消、恢复与幂等重放，worker 再次复核。新增一个凭据导入路由，并将 TLS 上传改为控制库加密导入；[路由审计](runner-route-audit.md) 为 **103/103**。未迁移的直接 Docker/ACME/TLS 宿主写入口继续关闭。Fixture 测试不代表真实 Docker/PG/VM 验收通过。

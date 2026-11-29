@@ -7,6 +7,8 @@ mod envelope;
 mod kek;
 mod store;
 
-pub use envelope::{decrypt, encrypt, rewrap, SealedSecret};
+pub use envelope::{decrypt, decrypt_guarded, encrypt, rewrap, SealedSecret};
 pub use kek::{MasterKey, MASTER_KEY_BYTES};
-pub use store::{delete_secret, get_secret, put_secret, register_key, rewrap_all, SecretRecord};
+pub use store::{load_record, delete_secret, get_secret, put_secret, register_key, rewrap_all, SecretRecord};
+
+pub mod business;
