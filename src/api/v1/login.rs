@@ -117,12 +117,16 @@ pub async fn sign(
             }
         }
 
+        let password_permit = crate::limits::for_request(&req).password_permit()?;
         let login_username = user_data.username.clone();
         let login_result = web::block({
             let pool = pool.clone();
             let ip = ip.clone();
             let user_agent = user_agent.clone();
-            move || issue_session_token(user_data, pool, Some(ip.as_str()), user_agent.as_deref())
+            move || {
+                let _permit = password_permit;
+                issue_session_token(user_data, pool, Some(ip.as_str()), user_agent.as_deref())
+            }
         })
         .await?;
 

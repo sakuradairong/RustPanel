@@ -17,3 +17,13 @@ app:
 database:
   path: ./data.db3
   max_pool: 10
+
+# Process-wide quotas shared by all HTTP workers. Restart to apply changes.
+quotas:
+  max_queued_jobs: 64
+  max_password_tasks: 2
+  max_sse_connections: 64
+  max_sse_per_user: 4
+  sse_buffer_events: 32
+  sse_poll_ms: 1000
+  max_audit_backlog: 10000

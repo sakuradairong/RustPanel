@@ -64,3 +64,5 @@ rp restore --backup /var/backups/rustpanel/recovery-001 \
 
 
 切片 #6 的 PG 业务凭据和导入的 TLS 私钥通过 secrets 表纳入同一控制库快照，`managed_resources`/配置版本同时保存 Compose 元数据。新增 golden-path 集成测试实际从业务 API 写入密文、经 runner 部署 fixture，再调用上述 CLI 验证错 KEK 拒绝与正确 KEK 演练。此处恢复的是**控制数据**，不含 PG 数据卷、globals/roles、真实应用一致恢复、runner root state/journal 或自动重新部署；不得将此测试解释为已完成 PostgreSQL 业务灾备。参见 [Compose 凭据生命周期与恢复限制](compose-secrets.md)。
+
+离线统一 KEK 轮换现可使用 `rp secrets rotate-kek`（含 dry-run、维护锁和原子事务），详见 [轮换流程与备份密钥保管](quotas-sse-kek-rotation.md#离线-kek-轮换)。该命令严格拒绝混用 key-id 的库，不能用单个旧 KEK 跳过其他密钥记录；多 KEK 的历史恢复点需分别准备匹配密钥，不能盲目直接轮换。

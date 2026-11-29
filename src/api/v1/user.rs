@@ -52,6 +52,7 @@ pub struct ChangePasswordBody {
 }
 
 pub async fn change_password(
+    req: actix_web::HttpRequest,
     user: AuthUser,
     pool: web::Data<DBPool>,
     body: web::Json<ChangePasswordBody>,
@@ -59,12 +60,16 @@ pub async fn change_password(
     if body.new_password.len() < 8 {
         return ResponseStructureError::bad("New password must be at least 8 characters");
     }
+    let permit = match crate::limits::for_request(&req).password_permit() {
+        Ok(p) => p, Err(e) => return e.error_response(),
+    };
     let user_id = user.id;
     let token_version = user.token_version;
     let jti = user.jti.clone();
     let current = body.current_password.clone();
     let new_password = body.new_password.clone();
     match web::block(move || {
+        let _permit = permit;
         let mut conn = pool.get().map_err(|_| {
             crate::errors::common::CommonError::ServiceUnavailable("Database unavailable".into())
         })?;

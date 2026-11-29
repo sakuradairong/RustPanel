@@ -418,3 +418,35 @@ queued → cancelled
 开发红灯与修复：key_id 别名原先可解密，补齐严格比较；fixture 捕获 tempfile 默认目录权限依赖 umask，改为创建时显式 0700；恢复目标最初位于生产源父目录内，被切片 #5 边界正确拒绝，测试改为真正独立目录并断言错 KEK 的实际错误；SSL 上传增加严格未知字段时影响既有“先授权返回 403”的兼容测试，保留该旧入口对附加字段的忽略语义后 security **15/15** 恢复。未绕过任何权限或备份边界。
 
 **范围与后续**：#20 的“secrets 只有测试调用”已消除，PG 有真实运行时消费者、TLS 有正式加密导入/备份验证；受管 TLS 发布、ACME 签发/续期 Jobs 和其他凭据类型仍是后续扩展，不能宣称完整 RP-08 完结。当前备份没有 PG 数据、roles/globals、quiesce 或应用业务关联数据校验；state/journal 与控制库灾备还需匹配恢复。真实 Docker/Compose/PG16、HTTP 探针、非 root/root 跨 UID、临时 secret mount 生命周期/重启、SIGKILL/断电/磁盘满、VM 浏览器及性能均待上机。因此 v0.3 J #6 的 **VM DoD 尚未达成**，不宣布 CP0/CP1 或生产准入完成。部署/API/升级与生命周期详见 [Compose 与业务 secrets](compose-secrets.md)、[runner 协议](runner-protocol.md)、[备份恢复](backup-restore.md)；root policy 见 [Compose 样例](../config/runner-policy-compose.json.example)。
+
+## 2026-11-30 CP0 横向切片 #7：配额背压、Jobs SSE 与离线 KEK 轮换（RP-39 / RP-08 轮换）
+
+状态：**代码与宿主机完整集成验证已交付（246/246 全过）；VM/生产验收仍待上机。** 基于当前 `feat/cp0-slice6-compose-secrets` 的前轮宿主机 230/230 基线。保持 schema **11**；迁移 001–011 与 HEAD **11/11 逐字节一致**，没有 012，Cargo.toml/Cargo.lock 不变、没有联网下载新 crate。未 push、未 reset。操作与配置详见 [配额、Jobs SSE 与 KEK 轮换](quotas-sse-kek-rotation.md)。
+
+交付范围：
+
+- `limits` 进程共享运行时：启动校验显式配额和安全默认值；Changes 入队事务检查 queued 上限（429、无孤立 change/job/intent/lease，幂等重放保留）；登录/本人改密先取得 semaphore 再进入 blocking，permit 随后台计算结束释放，不随 HTTP 取消提前释放。所有生产池连接设置有界 SQLite busy timeout。
+- 审计容量检查在 intent 事务内，计入未投递 outbox 和 pending/unknown intent，达限拒新高危动作（503），已接受结果继续落库。留存清理不再删除未投递或未决审计链，也不删除 job 引用证据。原有两个 housekeeping/retention 测试适配已投递/已完成清理前提，并增加未投递/unknown 必须保留的断言；没有删除或忽略旧测试。
+- 认证及 `user:admin` 保护的 `GET /api/v1/system/metrics`：固定数值聚合，无 ID/IP/用户名/路径/secret 标签。请求数/响应生成耗时、实时队列深度、租约过期、真实 runner 拒绝、备份/校验失败、SSE 活动与丢弃、分项及总过载拒绝均有实际采集路径。计数进程内重启清零，独立 rp 计数不伪装为跨进程汇总。
+- `POST /api/v1/jobs/tickets` + `GET /api/v1/jobs/{id}/events/stream`：复用 schema 6/8 的一次性会话绑定票据，拒长期 query JWT、复用及跨 stream；按当前资源权限授权。持久化 `job_events.sequence` 按页恢复，`Last-Event-ID` 优先于 `after_seq`；monitor/jobs 共享全局及单用户配额，有界通道满停止生产、立即通知 HTTP 流结束并计数。额度覆盖仍存活的 HTTP 缓冲及已启动的 blocking 查询，避免提前释放导致积压绕过上限。会话撤销/过期、禁用、强制改密/token_version、撤权和 DB 故障均关闭流。
+- `rp secrets rotate-kek --db ... --old-kek ... --old-key-id ... --new-kek ... --new-key-id ... [--dry-run]`：显式受限 key 文件、独占 maintenance flock、拒未完成 jobs；原库 raw main/WAL/journal 只读复制到私有目录预检 schema/全部旧 key-id/真实 payload 认证及 rewrap，dry-run 和坏输入不打开原库写连接。实际轮换在单个原库 IMMEDIATE 事务内全表复验、注册新 key、调用现有 rewrap、更新 DEK 包裹及 key_id/时间、退役旧 key；ciphertext/nonce/业务引用不变。严格拒混用旧 key-id/新 id 复用/相同材料，旧 `rewrap_all` 也不再跳过其他 key-id 或忽略坏 payload。KEK/DEK/临时 plaintext zeroize，CLI 仅报告数量、模式、schema 和固定错误，不输出密钥/明文。
+- 同步路由清单 **106/106**（新增 metrics、Jobs ticket、Jobs stream），保持所有旧关闭路由、认证/RBAC/CSRF 与 runner 隔离边界。
+
+验证证据（宿主机完整实测，Rust/Cargo **1.88.0**）：
+
+| 命令/核对 | 退出码 | 实际结果 |
+| --- | --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **246/246 全部通过，0 失败，0 忽略** |
+| `cargo test --locked --offline --test quotas_sse_kek_rotation` | 0 | **16/16**；最终轮换遍历边界修正后定向重跑也通过 |
+| `cargo clippy --locked --offline --all-targets` | 0 | 既有 warnings；新增运行时、SSE、metrics、轮换模块与集成套件无诊断 |
+| `python3 scripts/check-runner-route-audit.py` | 0 | **106/106** 注册与 Markdown/JSON 完整匹配 |
+| `git diff --check` | 0 | 无空白错误 |
+| 001–011 与 HEAD 原字节、依赖文件比较 | 0 | **11/11** 未变；无 012，Cargo.toml/Cargo.lock 未变 |
+
+宿主机完整分项：lib **79/79**；admin_transactions **7/7**；backup_restore_cli **27/27**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；compose_secrets_golden_path **14/14**；file_bounds **4/4**；nginx_managed_flow **18/18**；panel_runner_integration **12/12**；privileged_runner **2/2**；新增 quotas_sse_kek_rotation **16/16**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。原有 230 项均保留并全部通过，新增 16 项。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **246/246** 项通过。）
+
+16 项新增测试覆盖：配置错误/默认值；真实 apply 429 和恢复/幂等；登录/本人改密共用 Argon2 配额；pending/outbox 审计容量及保留/投递恢复；指标 RBAC/纯数字输出/请求采集与实际 lease/runner/backup 事件计数；票据拒 query JWT、复用、双向跨流、Viewer、非法游标；header/query 两种游标补齐与顺序；全局/单用户跨流连接限额及释放；一事件缓冲慢消费者丢弃并重连补齐；禁用/撤销会话/撤权关闭；真实 PG/TLS API 密文经 CLI dry-run→轮换→旧 KEK 拒绝→新 KEK 解密与备份/隔离演练；坏末条 payload/包裹/nonce、混合 key-id、错旧 KEK 时 main/WAL/SHM 原字节不变（含最小 INTEGER 主键，不能遗漏）；第二条 UPDATE 注入失败时先前更新和 key 注册整事务回滚。
+
+开发中出现并已解决的失败：先由缺失 metrics/Jobs 路由和 CLI 命令建立红灯；跨流错误映射误取 CommonError 默认 status_code 导致 500，改为保持其实际响应状态；短轮询与写入竞争暴露 SQLite 默认无等待，生产连接与集成 fixture 添加有界 busy timeout；原 housekeeping 删除未知结果的断言按新安全契约加强；配置样例末行原无换行导致新增 quotas 注释拼接，修复后 startup/维护锁回归通过；慢连接 permit 改为覆盖 HTTP 缓冲与未结束 blocking 工作。这些开发红灯不计入最终通过数。
+
+**证据边界**：完成本切片准入/背压/指标、Jobs SSE 和控制库 KEK 轮换子集；不新增 Job 历史清理，不宣称完成全部 H.1/RP-39 容量与性能基线。管理员用户管理的既有同步 hash、其他阻塞工作总预算、journal/event 总留存、真实代理/TCP 慢消费者性能、Ubuntu 24.04 跨 UID/断电/磁盘满和 PSS/p95 基线仍待独立验收。KEK 轮换不自动安装 panel/root runner 的新 key 文件，也不改 PG 密码或重部署；原备份需要旧 KEK。恢复演练验证控制数据与业务 secret，不代表 PG 数据卷/roles/globals 或应用一致恢复。未宣布 CP0/CP1 生产准入。

@@ -287,3 +287,13 @@ mod bootstrap_tests {
         }
     }
 }
+
+/// Bound SQLite lock contention on every pooled connection (including reconnects).
+#[derive(Debug)]
+pub struct ConnectionOptions;
+impl diesel::r2d2::CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for ConnectionOptions {
+    fn on_acquire(&self, conn: &mut SqliteConnection) -> Result<(), diesel::r2d2::Error> {
+        use diesel::connection::SimpleConnection;
+        conn.batch_execute("PRAGMA busy_timeout=1000;").map_err(diesel::r2d2::Error::QueryError)
+    }
+}

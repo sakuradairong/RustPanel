@@ -13,6 +13,17 @@ use super::v1;
 pub fn v1() -> actix_web::Scope {
     web::scope("/api").service(
         web::scope("/v1")
+            .wrap_fn(|req, service| {
+                let runtime = crate::limits::for_request(req.request());
+                let started = std::time::Instant::now();
+                let future = actix_web::dev::Service::call(service, req);
+                async move {
+                    let response = future.await;
+                    crate::limits::increment(&runtime.metrics.requests_total);
+                    runtime.metrics.request_duration_us_total.fetch_add(started.elapsed().as_micros().min(u64::MAX as u128) as u64, std::sync::atomic::Ordering::Relaxed);
+                    response
+                }
+            })
             //.wrap(middleware::Auth)
             .service(
                 web::scope("/login")
@@ -35,6 +46,7 @@ pub fn v1() -> actix_web::Scope {
                     .route(web::post().to(v1::user::change_password)),
             )
             .service(web::resource("/user/menus").route(web::get().to(v1::user::get_menus)))
+            .service(web::resource("/system/metrics").route(web::get().to(v1::metrics::get)))
             .service(web::resource("/os_info").route(web::get().to(v1::os::os_info)))
             .service(
                 web::scope("/process")
@@ -177,6 +189,8 @@ pub fn v1() -> actix_web::Scope {
             )
             .service(
                 web::scope("/jobs")
+                    .service(web::resource("/tickets").route(web::post().to(v1::jobs_stream::ticket)))
+                    .service(web::resource("/{id}/events/stream").route(web::get().to(v1::jobs_stream::stream)))
                     .service(web::resource("/{id}").route(web::get().to(v1::changes::get_job)))
                     .service(web::resource("/{id}/reconcile").route(web::post().to(v1::changes::reconcile)))
                     .service(web::resource("/{id}/cancel").route(web::post().to(v1::changes::cancel)))

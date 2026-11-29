@@ -56,6 +56,7 @@ async fn main() -> std::io::Result<()> {
     rust_panel::service::bind_policy::validate_bind_host(&CONF.app.host)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
     // Reserve the actual socket before creating any bootstrap account.
+    rust_panel::limits::initialize(CONF.quotas.clone()).map_err(std::io::Error::other)?;
     let listener = std::net::TcpListener::bind((CONF.app.host.as_str(), CONF.app.port))?;
     let maintenance = std::sync::Arc::new(rust_panel::maintenance::MaintenanceLock::shared(
         std::path::Path::new(&CONF.database.path),
@@ -63,6 +64,7 @@ async fn main() -> std::io::Result<()> {
     init();
     let pool: DBPool = r2d2::Pool::builder()
         .max_size(CONF.database.max_pool)
+        .connection_customizer(Box::new(rust_panel::service::db::ConnectionOptions))
         .build(ConnectionManager::<SqliteConnection>::new(
             CONF.database.path.as_str(),
         ))

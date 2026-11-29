@@ -97,6 +97,18 @@ pub fn begin_intent_conn(
     conn: &mut SqliteConnection,
     spec: IntentSpec,
 ) -> Result<IntentHandle, AuditError> {
+    begin_intent_with_limits_conn(conn, spec, &crate::limits::global())
+}
+
+pub fn begin_intent_with_limits_conn(conn: &mut SqliteConnection, spec: IntentSpec, runtime: &crate::limits::Runtime) -> Result<IntentHandle, AuditError> {
+    // The read and insert share a transaction; nested callers already own IMMEDIATE.
+    // Concurrent deferred readers that lose the write race fail closed with SQLITE_BUSY.
+    conn.transaction(|conn| {
+    let backlog: IdRow = sql_query("SELECT (SELECT COUNT(*) FROM audit_outbox WHERE delivered_at IS NULL) + (SELECT COUNT(*) FROM audit_intents WHERE status IN ('pending','unknown')) AS id").get_result(conn)?;
+    if backlog.id >= runtime.quotas.max_audit_backlog as i64 {
+        runtime.reject(&runtime.metrics.audit_rejected_total);
+        return Err(AuditError::Unavailable("audit capacity reached; drain backlog before new writes".into()));
+    }
     let masked = mask_value(spec.params);
     let params_masked = serde_json::to_string(&masked).unwrap_or_else(|_| "{}".into());
     sql_query(
@@ -126,6 +138,7 @@ pub fn begin_intent_conn(
     Ok(IntentHandle {
         id,
         operation_id: spec.operation_id,
+    })
     })
 }
 
@@ -312,14 +325,17 @@ pub fn purge_audit(pool: &DBPool, keep_days: i64) -> Result<u64, AuditError> {
         .to_string();
     conn.transaction(|conn| {
         let outbox = sql_query(
-            "DELETE FROM audit_outbox WHERE event_id IN (
+            "DELETE FROM audit_outbox WHERE delivered_at IS NOT NULL AND event_id IN (
              SELECT id FROM audit_events WHERE created_at < ?1
+             AND intent_id IN (SELECT id FROM audit_intents WHERE status NOT IN ('pending','unknown'))
              AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_events.intent_id))",
         )
         .bind::<Text, _>(&cutoff)
         .execute(conn)
         .map_err(|e| AuditError::Unavailable(format!("failed to purge outbox: {e}")))?;
         let events = sql_query("DELETE FROM audit_events WHERE created_at < ?1
+            AND intent_id IN (SELECT id FROM audit_intents WHERE status NOT IN ('pending','unknown'))
+            AND NOT EXISTS (SELECT 1 FROM audit_outbox o WHERE o.event_id = audit_events.id)
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_events.intent_id)")
             .bind::<Text, _>(&cutoff)
             .execute(conn)
@@ -328,7 +344,7 @@ pub fn purge_audit(pool: &DBPool, keep_days: i64) -> Result<u64, AuditError> {
         // those whose events are all gone so the FK holds.
         let intents = sql_query(
             "DELETE FROM audit_intents
-             WHERE created_at < ?1
+             WHERE created_at < ?1 AND status NOT IN ('pending','unknown')
                AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.intent_id = audit_intents.id)
                AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.audit_intent_id = audit_intents.id)",
         )
@@ -582,6 +598,8 @@ mod tests {
         .unwrap();
         drop(conn);
 
+        assert_eq!(purge_audit(&pool, 90).unwrap(), 0, "undelivered records are retained");
+        for row in list_pending_outbox(&pool, 10).unwrap() { mark_outbox_delivered(&pool, row.id).unwrap(); }
         let purged = purge_audit(&pool, 90).unwrap();
         assert!(purged >= 3, "old intent+event+outbox removed, got {purged}");
         #[derive(QueryableByName)]

@@ -88,6 +88,12 @@ pub fn events(conn: &mut SqliteConnection, id: &str) -> Result<Vec<Event>, Error
     .bind::<Text, _>(id)
     .load(conn)?)
 }
+/// Durable ordered, bounded replay. Event ids are global SQLite sequence numbers.
+pub(crate) fn events_after(conn: &mut SqliteConnection, actor: i32, id: &str, after: i64, limit: usize) -> Result<Vec<Event>, Error> {
+    authorize_job(conn, actor, id)?;
+    Ok(sql_query("SELECT sequence,state,detail,created_at FROM job_events WHERE job_id=? AND sequence>? ORDER BY sequence LIMIT ?")
+        .bind::<Text,_>(id).bind::<BigInt,_>(after).bind::<BigInt,_>(limit as i64).load(conn)?)
+}
 pub fn save_plan(conn: &mut SqliteConnection, p: &Plan) -> Result<(), Error> {
     conn.immediate_transaction(|conn| {
         authorize_kind(conn,p.created_by,&p.resource_kind)?;
@@ -192,6 +198,7 @@ pub fn enqueue(
     actor: i32,
     input: &ApplyInput,
     observed_generation: i64,
+    runtime: &crate::limits::Runtime,
 ) -> Result<Job, Error> {
     conn.immediate_transaction(|conn| {
         if let Some(job)=existing(conn,actor,input)? { return Ok(job); }
@@ -200,6 +207,11 @@ pub fn enqueue(
         check_plan(&p,actor,input)?;
         super::nginx::check_baseline(conn,&p)?;
         super::compose::check_baseline(conn,&p)?;
+        let queued: Number = sql_query("SELECT COUNT(*) AS n FROM jobs WHERE state='queued'").get_result(conn)?;
+        if queued.n >= runtime.quotas.max_queued_jobs as i64 {
+            runtime.reject(&runtime.metrics.queue_rejected_total);
+            return Err(Error::new(429,"job queue capacity reached; retry later"));
+        }
         let job_id=id("job");
         let operation_id=id("operation");
         let mut action=p.action()?;
@@ -208,11 +220,11 @@ pub fn enqueue(
         let mut request=OperationRequest::new(operation_id.clone(),generation as u64,action);
         request.expected_revision=Some(p.expected_revision.clone());
         request.request_hash=request.compute_hash();
-        let intent=audit::begin_intent_conn(conn,IntentSpec {
+        let intent=audit::begin_intent_with_limits_conn(conn,IntentSpec {
             operation_id:operation_id.clone(),actor_id:Some(actor),request_id:Some(p.change_id.clone()),
             action:request.action.id().into(),resource:Some(request.resource.clone()),
             params:json!({"plan_id":p.plan_id,"job_id":job_id,"generation":generation,"request_hash":request.request_hash}),ip:None,
-        })?;
+        }, runtime)?;
         sql_query("INSERT INTO changes(change_id,plan_id,plan_hash,idempotency_key,status,created_by,created_at) VALUES(?,?,?,?,'queued',?,?)")
             .bind::<Text,_>(&p.change_id).bind::<Text,_>(&p.plan_id).bind::<Text,_>(&p.plan_hash)
             .bind::<Text,_>(&input.idempotency_key).bind::<Integer,_>(actor).bind::<BigInt,_>(now()).execute(conn)?;
@@ -311,13 +323,16 @@ pub fn cancel(conn: &mut SqliteConnection, id: &str) -> Result<Job, Error> {
         job(conn,id)
     })
 }
-pub fn recover_expired(conn: &mut SqliteConnection) -> Result<(), Error> {
-    conn.immediate_transaction(|conn| {
+pub fn recover_expired(conn: &mut SqliteConnection, runtime: &crate::limits::Runtime) -> Result<(), Error> {
+    let recovered = conn.immediate_transaction(|conn| {
         let jobs:Vec<Job>=sql_query("SELECT j.* FROM jobs j JOIN resource_leases l ON l.resource_key=j.resource_key AND l.holder_job_id=j.job_id WHERE j.state IN ('claimed','running','verifying','reconciling','compensating') AND l.lease_expires_at<=?")
             .bind::<BigInt,_>(now()).load(conn)?;
+        let count = jobs.len();
         for j in jobs { transition(conn,&j.job_id,&j.state,"unknown","worker lease expired; inspect original operation only",None)?; }
-        Ok(())
-    })
+        Ok::<_, Error>(count)
+    })?;
+    runtime.metrics.lease_expired_total.fetch_add(recovered as u64, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 pub(crate) fn enabled(conn: &mut SqliteConnection) -> Result<bool, Error> {

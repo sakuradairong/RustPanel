@@ -157,6 +157,7 @@ impl Drop for RunnerServer {
 
 #[derive(Debug, Clone)]
 pub struct RunnerClient {
+    runtime: std::sync::Arc<crate::limits::Runtime>,
     socket: PathBuf,
     server_uid: u32,
 }
@@ -184,8 +185,18 @@ impl RunnerClient {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),
+            runtime: crate::limits::global(),
             server_uid: 0,
         }
+    }
+    pub fn with_runtime(mut self, runtime: std::sync::Arc<crate::limits::Runtime>) -> Self {
+        self.runtime = runtime;
+        self
+    }
+    fn rejected(&self, error: ProtocolError) -> ProtocolError {
+        if error.code == ErrorCode::Overloaded { self.runtime.reject(&self.runtime.metrics.runner_rejected_total); }
+        else { crate::limits::increment(&self.runtime.metrics.runner_rejected_total); }
+        error
     }
     /// Non-root local tests or explicitly installed runner identities.
     pub fn with_server_uid(mut self, uid: u32) -> Self {
@@ -239,7 +250,7 @@ impl RunnerClient {
             {
                 selected_version
             }
-            Response::Error { error } => return Err(error),
+            Response::Error { error } => return Err(self.rejected(error)),
             _ => {
                 return Err(ProtocolError::new(
                     ErrorCode::VersionMismatch,
@@ -262,7 +273,7 @@ impl RunnerClient {
                 _ => transport("invalid runner acknowledgement; inspect original operation"),
             })?;
         match response {
-            Response::Error { error } => Err(error),
+            Response::Error { error } => Err(self.rejected(error)),
             response => Ok(response),
         }
     }

@@ -298,6 +298,9 @@ fn verify_staged(manifest: &Manifest, root: &Path, expected: i64) -> Result<()> 
 }
 
 pub fn create(options: CreateOptions<'_>) -> Result<Manifest> {
+    measured(|| create_inner(options))
+}
+fn create_inner(options: CreateOptions<'_>) -> Result<Manifest> {
     let started = now();
     let db = absolute(options.db)?;
     let out = absolute(options.out)?;
@@ -466,5 +469,11 @@ impl Verified {
     }
 }
 pub fn check(backup: &Path, expected_schema: i64) -> Result<CheckReport> {
-    Ok(Verified::load(backup, expected_schema)?.report())
+    measured(|| Ok(Verified::load(backup, expected_schema)?.report()))
+}
+
+fn measured<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let result = operation();
+    if result.is_err() { crate::limits::increment(&crate::limits::global().metrics.backup_failed_total); }
+    result
 }

@@ -71,3 +71,8 @@ async fn pid_runing(data: web::Query<Params>) -> Result<HttpResponse, Error> {
 pub mod changes;
 
 pub mod compose;
+
+pub mod metrics;
+
+#[cfg(target_os = "linux")]
+pub mod jobs_stream;

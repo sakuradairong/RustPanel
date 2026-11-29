@@ -6,6 +6,8 @@ use std::io::prelude::*;
 pub struct Config {
     pub app: App,
     pub database: Database,
+    #[serde(default)]
+    pub quotas: crate::limits::Quotas,
 }
 
 #[derive(Debug, Deserialize)]

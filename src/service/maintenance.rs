@@ -103,7 +103,8 @@ mod tests {
         pool.get().unwrap().batch_execute(
             "INSERT INTO rp_users (id, username, password, salt, authority, error_count, status, created_at, updated_at)
              VALUES (1, 'test', 'hash', '', 'user', 0, 0, '2000-01-01', '2000-01-01');
-             INSERT INTO audit_intents (operation_id, action, created_at) VALUES ('test', 'test', '2000-01-01 00:00:00');
+             INSERT INTO audit_intents (operation_id, action, status, created_at) VALUES ('test', 'test', 'executed', '2000-01-01 00:00:00');
+             INSERT INTO audit_intents (operation_id, action, created_at) VALUES ('unresolved', 'test', '2000-01-01 00:00:00');
              INSERT INTO sse_tickets (jti, user_id, stream, expires_at_unix, created_at) VALUES ('expired', 1, 'monitor', 1, '2000-01-01');"
         ).unwrap();
         housekeeping(&pool);
@@ -116,9 +117,12 @@ mod tests {
             .get_result(&mut *pool.get().unwrap())
             .unwrap();
         assert_eq!(count.count, 0);
-        let count: Count = diesel::sql_query("SELECT COUNT(*) AS count FROM audit_intents")
+        let count: Count = diesel::sql_query("SELECT COUNT(*) AS count FROM audit_intents WHERE operation_id='test'")
             .get_result(&mut *pool.get().unwrap())
             .unwrap();
         assert_eq!(count.count, 0, "audit purge must acquire a connection");
+        let unresolved: Count = diesel::sql_query("SELECT COUNT(*) AS count FROM audit_intents WHERE operation_id='unresolved' AND status='unknown'")
+            .get_result(&mut *pool.get().unwrap()).unwrap();
+        assert_eq!(unresolved.count, 1, "unknown outcomes must survive housekeeping");
     }
 }

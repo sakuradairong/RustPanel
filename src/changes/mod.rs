@@ -20,11 +20,15 @@ use serde_json::{json, Value};
 pub struct Changes {
     pool: DBPool,
     runner: RunnerClient,
+    runtime: std::sync::Arc<crate::limits::Runtime>,
     // Includes every clone and worker: no submission or host await can outlive this lock.
     _maintenance: std::sync::Arc<crate::maintenance::MaintenanceLock>,
 }
 impl Changes {
     pub fn new(pool: DBPool, runner: RunnerClient) -> Result<Self, Error> {
+        Self::with_runtime(pool, runner, crate::limits::global())
+    }
+    pub fn with_runtime(pool: DBPool, runner: RunnerClient, runtime: std::sync::Arc<crate::limits::Runtime>) -> Result<Self, Error> {
         // Durable opt-in also protects compatibility routes after an engine restart.
         // Legacy installations without a Jobs engine retain their existing contract.
         let mut conn = pool
@@ -39,7 +43,7 @@ impl Changes {
             .map_err(|e| Error::new(503, e.to_string()))?;
         sql_query("INSERT OR IGNORE INTO resource_leases(resource_key,generation,holder_job_id,lease_expires_at) VALUES('host:mutating',1,NULL,0)").execute(&mut conn)?;
         drop(conn);
-        Ok(Self { pool, runner, _maintenance: std::sync::Arc::new(maintenance) })
+        Ok(Self { pool, runner: runner.with_runtime(runtime.clone()), runtime, _maintenance: std::sync::Arc::new(maintenance) })
     }
     pub fn from_env(pool: DBPool) -> Result<Option<Self>, Error> {
         use crate::privileged::dispatch::ExecutionMode;
@@ -132,7 +136,8 @@ impl Changes {
             i64::try_from(observed.generation)
                 .map_err(|_| Error::conflict("generation exhausted"))?
         };
-        self.db(move |c| store::enqueue(c, actor, &input, generation))
+        let runtime = self.runtime.clone();
+        self.db(move |c| store::enqueue(c, actor, &input, generation, &runtime))
             .await
     }
     pub async fn get_job(&self, actor: i32, id: String) -> Result<Value, Error> {
@@ -461,10 +466,11 @@ impl Changes {
         Ok(true)
     }
     pub async fn reconcile(&self, actor: i32, id: String) -> Result<Job, Error> {
+        let runtime = self.runtime.clone();
         let j = self
             .db(move |c| {
                 store::authorize_job(c, actor, &id)?;
-                store::recover_expired(c)?;
+                store::recover_expired(c, &runtime)?;
                 let j = store::job(c, &id)?;
                 store::transition(
                     c,
@@ -491,7 +497,8 @@ impl Changes {
         }
     }
     pub async fn recover_expired(&self) -> Result<(), Error> {
-        self.db(store::recover_expired).await
+        let runtime = self.runtime.clone();
+        self.db(move |c| store::recover_expired(c, &runtime)).await
     }
     pub async fn run_forever(self) {
         loop {

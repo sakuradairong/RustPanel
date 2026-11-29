@@ -153,7 +153,7 @@ pub fn load_record(conn: &mut SqliteConnection, name: &str) -> Result<SecretReco
     })
 }
 
-/// Re-wrap every secret currently under `old_kek` onto `new_kek`.
+/// Re-wrap the entire store; mixed key ids or corrupt payloads fail atomically.
 ///
 /// Runs in a single SQLite transaction so a crash cannot leave a split `key_id` set.
 pub fn rewrap_all(
@@ -165,15 +165,18 @@ pub fn rewrap_all(
         .map_err(|err| format!("Failed to begin secret rotation transaction: {err}"))?;
 
     let result = (|| {
-        register_key(conn, new_kek.key_id())?;
         let rows: Vec<SecretRow> = sql_query(
             "SELECT id, name, purpose, ciphertext, nonce, wrapped_dek, wrap_nonce, key_id
-             FROM secrets WHERE key_id = ?1",
+             FROM secrets ORDER BY id",
         )
-        .bind::<Text, _>(old_kek.key_id())
         .load(conn)
         .map_err(|err| format!("Failed to list secrets for rotation: {err}"))?;
 
+        for row in &rows {
+            let sealed = SealedSecret {ciphertext:row.ciphertext.clone(),nonce:row.nonce.clone(),wrapped_dek:row.wrapped_dek.clone(),wrap_nonce:row.wrap_nonce.clone(),key_id:row.key_id.clone()};
+            drop(envelope::decrypt_guarded(old_kek, &row.purpose, &row.name, &sealed)?);
+        }
+        register_key(conn, new_kek.key_id())?;
         let mut count = 0usize;
         let ts = now_utc();
         for row in rows {

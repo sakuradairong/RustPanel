@@ -9,13 +9,21 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
     };
     let mut args = std::env::args_os().skip(1);
     let command = args.next().ok_or("missing command; use rp --help")?;
-    let action = if command == "backup" {
-        args.next().ok_or("missing backup action")?
+    let action = if command == "backup" || command == "secrets" {
+        args.next().ok_or("missing action")?
     } else {
         command.clone()
     };
     let allowed: &[&str] = match (command.to_str(), action.to_str()) {
         (Some("status"), _) => &["--db"],
+        (Some("secrets"), Some("rotate-kek")) => &[
+            "--db",
+            "--old-kek",
+            "--old-key-id",
+            "--new-kek",
+            "--new-key-id",
+            "--dry-run",
+        ],
         (Some("backup"), Some("create")) => &["--db", "--out", "--sites-dir", "--key-id"],
         (Some("backup"), Some("check")) => &["--backup", "--expected-schema"],
         (Some("backup"), Some("restore-drill")) => &["--backup", "--target", "--kek-file"],
@@ -23,10 +31,18 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
         _ => return Err("unknown command; use rp --help".into()),
     };
     let mut flags = BTreeMap::<String, OsString>::new();
+    let mut dry_run = false;
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or("non-UTF8 option")?;
         if !allowed.contains(&flag) {
-            return Err(format!("unknown option: {flag}").into());
+            return Err("unknown option; use rp --help".into());
+        }
+        if flag == "--dry-run" {
+            if dry_run {
+                return Err("duplicate --dry-run".into());
+            }
+            dry_run = true;
+            continue;
         }
         let value = args
             .next()
@@ -46,6 +62,26 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
     };
     let optional = |name: &str| flags.get(name).map(Path::new);
     match (command.to_str(), action.to_str()) {
+        (Some("secrets"), Some("rotate-kek")) => {
+            let id = |name: &str| -> backup::Result<&str> {
+                flags
+                    .get(name)
+                    .and_then(|v| v.to_str())
+                    .ok_or_else(|| "required key id missing or invalid".into())
+            };
+            Ok(serde_json::to_value(
+                rust_panel::secrets::rotation::rotate_kek(
+                    rust_panel::secrets::rotation::RotateOptions {
+                        db: required("--db")?,
+                        old_kek: required("--old-kek")?,
+                        old_key_id: id("--old-key-id")?,
+                        new_kek: required("--new-kek")?,
+                        new_key_id: id("--new-key-id")?,
+                        dry_run,
+                    },
+                )?,
+            )?)
+        }
         (Some("status"), _) => {
             if let Some(db) = optional("--db") {
                 return backup::status(db);
@@ -111,7 +147,7 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
 }
 fn main() {
     if std::env::args_os().any(|a| a == "--help" || a == "-h") {
-        println!("rp status [--db PATH]\nrp backup create --db PATH --out NEW_DIR [--sites-dir DIR] [--key-id ID]\nrp backup check --backup DIR [--expected-schema N]\nrp backup restore-drill --backup DIR --target NEW_ISOLATED_DIR [--kek-file PATH]\nrp restore --backup DIR --db TARGET_DB [--runner-journal DIR] [--kek-file PATH]\n\nAll operations are offline; JSON on stdout, JSON errors on stderr. Restore requires local root, stopped panel/workers and runner, and a verified journal. The default journal is /var/lib/rustpanel-runner (rp-runner default); pass the installed journal path explicitly when different. KEK is never read from environment or exported. Restore replaces only the control database; configuration snapshots are recovered by restore-drill for reviewed deployment.");
+        println!("rp secrets rotate-kek --db PATH --old-kek PATH --old-key-id ID --new-kek PATH --new-key-id ID [--dry-run]\nKEY arguments are protected 0600 files, never inline key material. Stop panel/workers and finish/reconcile jobs first.\nrp status [--db PATH]\nrp backup create --db PATH --out NEW_DIR [--sites-dir DIR] [--key-id ID]\nrp backup check --backup DIR [--expected-schema N]\nrp backup restore-drill --backup DIR --target NEW_ISOLATED_DIR [--kek-file PATH]\nrp restore --backup DIR --db TARGET_DB [--runner-journal DIR] [--kek-file PATH]\n\nAll operations are offline; JSON on stdout, JSON errors on stderr. Restore requires local root, stopped panel/workers and runner, and a verified journal. The default journal is /var/lib/rustpanel-runner (rp-runner default); pass the installed journal path explicitly when different. KEK is never read from environment or exported. Restore replaces only the control database; configuration snapshots are recovered by restore-drill for reviewed deployment.");
         return;
     }
     #[cfg(target_os = "linux")]

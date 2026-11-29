@@ -9,6 +9,7 @@ use rand::{distributions::Alphanumeric, Rng};
 use crate::errors::common::CommonError;
 
 pub const MONITOR_STREAM: &str = "monitor";
+pub const JOBS_STREAM: &str = "jobs";
 pub const DEFAULT_TTL_SECS: i64 = 60;
 
 #[derive(QueryableByName)]
@@ -87,9 +88,9 @@ pub fn issue_ticket(
     ttl_secs: i64,
 ) -> Result<(String, i64), CommonError> {
     conn.immediate_transaction(|conn| {
-        validate_identity(conn, identity)?;
+        validate_stream(conn, identity, stream)?;
         let user_id = identity.user_id;
-        if stream != MONITOR_STREAM {
+        if !matches!(stream, MONITOR_STREAM | JOBS_STREAM) {
             return Err(CommonError::BadRequest(format!(
                 "Unsupported SSE stream: {stream}"
             )));
@@ -176,7 +177,7 @@ pub fn consume_ticket(
             .map_err(|_| CommonError::ServiceUnavailable("SSE ticket store unavailable".into()))?;
         let identity = rows.into_iter().next()
             .ok_or_else(|| CommonError::Unauthorized("SSE ticket invalid".into()))?;
-        validate_identity(conn, &identity)?;
+        validate_stream(conn, &identity, expected_stream)?;
         Ok(identity)
     })
 }
@@ -186,6 +187,10 @@ pub fn validate_identity(
     conn: &mut SqliteConnection,
     identity: &StreamIdentity,
 ) -> Result<(), CommonError> {
+    validate_stream(conn, identity, MONITOR_STREAM)
+}
+
+pub fn validate_stream(conn: &mut SqliteConnection, identity: &StreamIdentity, stream: &str) -> Result<(), CommonError> {
     let rows: Vec<CountRow> = sql_query(
         "SELECT COUNT(*) AS count FROM rp_users u JOIN sessions s ON s.user_id = u.id
             WHERE u.id = ?1 AND u.status = 0 AND u.must_change_password = 0
@@ -204,6 +209,11 @@ pub fn validate_identity(
             "SSE session revoked or expired".into(),
         ));
     }
+    if stream == JOBS_STREAM {
+        return crate::changes::store::authorize_any(conn, identity.user_id)
+            .map_err(|e| if e.status == 403 { CommonError::Forbidden("Job permission required".into()) } else { CommonError::ServiceUnavailable("Job authorization unavailable".into()) });
+    }
+    if stream != MONITOR_STREAM { return Err(CommonError::BadRequest("Unsupported SSE stream".into())); }
     if !crate::service::rbac::user_has_permission(conn, identity.user_id, "monitor:read")? {
         return Err(CommonError::Forbidden(
             "Missing permission: monitor:read".into(),

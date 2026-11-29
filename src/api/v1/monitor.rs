@@ -6,8 +6,7 @@
  * @LastEditTime: 2024-05-25 16:23:02
  * @FilePath: \RustPanel\src\api\v1\monitor.rs
  */
-use actix_web::{body::BodyStream, web, HttpRequest, HttpResponse, ResponseError};
-use futures_util::stream::Stream;
+use actix_web::{ web, HttpRequest, HttpResponse, ResponseError};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -72,51 +71,47 @@ struct SystemStats {
 async fn run_monitor_stream(
     pool: DBPool,
     identity: StreamIdentity,
-    tx: tokio::sync::mpsc::Sender<web::Bytes>,
+    mut tx: crate::service::sse_stream::Sender,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
         interval.tick().await;
+        if tx.is_closed() { return; }
         // Re-check the issuing session and current permissions every 2s. DB errors and
         // join failures fail closed (stream ends).
         {
             let check_pool = pool.clone();
             let check_identity = identity.clone();
-            let still_ok = tokio::task::spawn_blocking(move || match check_pool.get() {
+            let guard = tx.work_guard();
+            let still_ok = tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                match check_pool.get() {
                 Ok(mut conn) => sse_tickets::validate_identity(&mut conn, &check_identity).is_ok(),
                 Err(_) => false,
+                }
             })
             .await
             .unwrap_or(false);
             if !still_ok {
                 let bye = "event: revoked\ndata: {\"message\":\"session revoked\"}\n\n";
-                let _ = tx.send(web::Bytes::from(bye)).await;
+                let _ = tx.send(web::Bytes::from(bye));
                 return;
             }
         }
-        let stats = tokio::task::spawn_blocking(collect_stats).await;
+        let guard = tx.work_guard();
+        let stats = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            collect_stats()
+        }).await;
         let json = match stats {
             Ok(stats) => serde_json::to_string(&stats).unwrap_or_else(|_| String::new()),
             Err(_) => return,
         };
         let data = format!("data: {json}\n\n");
-        if tx.send(web::Bytes::from(data)).await.is_err() {
+        if !tx.send(web::Bytes::from(data)) {
             // Client disconnected; stop producing.
             return;
         }
-    }
-}
-
-struct MonitorChannelStream(tokio::sync::mpsc::Receiver<web::Bytes>);
-
-impl Stream for MonitorChannelStream {
-    type Item = Result<web::Bytes, actix_web::Error>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.0.poll_recv(cx).map(|item| item.map(Ok))
     }
 }
 
@@ -172,17 +167,10 @@ fn collect_stats() -> SystemStats {
     }
 }
 
-fn sse_ok(pool: DBPool, identity: StreamIdentity) -> HttpResponse {
-    let (tx, rx) = tokio::sync::mpsc::channel::<web::Bytes>(8);
-    tokio::spawn(run_monitor_stream(pool, identity, tx));
-    HttpResponse::Ok()
-        .insert_header(("Content-Type", "text/event-stream"))
-        .insert_header(("Cache-Control", "no-cache"))
-        .insert_header(("Connection", "keep-alive"))
-        // Prevent the Compress middleware from buffering/compressing the
-        // stream: SSE must be flushed per-event, and brotli/gzip buffers it.
-        .insert_header(("Content-Encoding", "identity"))
-        .body(BodyStream::new(MonitorChannelStream(rx)))
+fn sse_ok(req: &HttpRequest, pool: DBPool, identity: StreamIdentity) -> HttpResponse {
+    let runtime = crate::limits::for_request(req);
+    let permit = match runtime.sse_permit(identity.user_id) { Ok(p) => p, Err(e) => return e.error_response() };
+    crate::service::sse_stream::response(runtime, permit, move |tx| run_monitor_stream(pool, identity, tx))
 }
 
 #[derive(Deserialize)]
@@ -201,6 +189,8 @@ pub async fn issue_sse_ticket(
     pool: web::Data<DBPool>,
     body: web::Json<TicketBody>,
 ) -> HttpResponse {
+    // Keep the monitor endpoint stream-specific; Jobs has its own ticket route.
+    if body.stream != MONITOR_STREAM { return CommonError::BadRequest("Unsupported SSE stream".into()).error_response(); }
     let stream = body.stream.clone();
     let identity = StreamIdentity::from(&user);
     match web::block(move || {
@@ -259,7 +249,7 @@ pub async fn monitor_sse(req: HttpRequest) -> HttpResponse {
         })
         .await
         {
-            Ok(Ok(identity)) => sse_ok(pool.get_ref().clone(), identity),
+            Ok(Ok(identity)) => sse_ok(&req, pool.get_ref().clone(), identity),
             Ok(Err(err)) => err.error_response(),
             Err(_) => CommonError::ServiceUnavailable("SSE ticket service unavailable".into())
                 .error_response(),
@@ -290,7 +280,7 @@ pub async fn monitor_sse(req: HttpRequest) -> HttpResponse {
         })
         .await
         {
-            Ok(Ok(user)) => sse_ok(pool.get_ref().clone(), StreamIdentity::from(&user)),
+            Ok(Ok(user)) => sse_ok(&req, pool.get_ref().clone(), StreamIdentity::from(&user)),
             Ok(Err(error)) => error.error_response(),
             Err(_) => CommonError::ServiceUnavailable("Authentication service unavailable".into())
                 .error_response(),

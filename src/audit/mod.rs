@@ -10,4 +10,4 @@ pub use store::{
 };
 
 // Jobs commits its intent/outcome atomically with the control state transition.
-pub(crate) use store::{begin_intent_conn, complete_intent_conn, IntentHandle};
+pub(crate) use store::{begin_intent_with_limits_conn, begin_intent_conn, complete_intent_conn, IntentHandle};

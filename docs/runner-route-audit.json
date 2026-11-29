@@ -3,10 +3,10 @@
     "method": "POST",
     "path": "/api/v1/login/sign/{security_dir}",
     "handler": "login::sign",
-    "permission": "public + security_dir + credentials + rate limit",
+    "permission": "public + security_dir + credentials + rate limit + Argon2 quota",
     "host_write": "no",
     "runner_mode": "control",
-    "legacy_path": "SQLite credentials/sessions",
+    "legacy_path": "SQLite credentials/sessions; bounded blocking password work",
     "next_slice": "RP-23/session; login compat"
   },
   {
@@ -106,7 +106,7 @@
     "permission": "AuthUser (own identity)",
     "host_write": "no",
     "runner_mode": "control",
-    "legacy_path": "SQLite identity/permissions/sessions",
+    "legacy_path": "SQLite password/session transaction; bounded blocking password work",
     "next_slice": "—"
   },
   {
@@ -796,8 +796,8 @@
     "permission": "session-bound one-time ticket or Bearer",
     "host_write": "no",
     "runner_mode": "read",
-    "legacy_path": "SQLite SSE ticket; sysinfo stream",
-    "next_slice": "RP-12/jobs SSE"
+    "legacy_path": "bounded SSE; global/per-user quota; drop slow consumers; session recheck",
+    "next_slice": "RP-39 VM performance baseline"
   },
   {
     "method": "POST",
@@ -956,7 +956,7 @@
     "permission": "service:write / site:write / docker:write by resource",
     "host_write": "yes (async job)",
     "runner_mode": "socket",
-    "legacy_path": "RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction",
+    "legacy_path": "RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction; atomic queue/audit admission limits",
     "next_slice": "RP-12/18/30 VM recovery and health acceptance"
   },
   {
@@ -1028,5 +1028,35 @@
     "runner_mode": "control",
     "legacy_path": "immutable project credential → AES-GCM secrets → secret_ref",
     "next_slice": "RP-08/18/30 VM key provisioning"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/system/metrics",
+    "handler": "metrics::get",
+    "permission": "user:admin",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "fixed numeric process counters and SQLite queue gauges; no labels or secrets",
+    "next_slice": "RP-39 VM performance baseline"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/jobs/tickets",
+    "handler": "jobs_stream::ticket",
+    "permission": "AuthUser + service:write or site:write or docker:write",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite one-time session-bound jobs ticket; live ticket cap",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/jobs/{id}/events/stream",
+    "handler": "jobs_stream::stream",
+    "permission": "one-time jobs ticket + current resource permission",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "bounded job_events cursor replay; shared SSE quota; session/permission recheck; rejects query JWT",
+    "next_slice": "RP-39 VM performance baseline"
   }
 ]

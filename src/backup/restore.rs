@@ -161,6 +161,9 @@ pub fn restore_drill(
     target: &Path,
     kek_file: Option<&Path>,
 ) -> Result<RestoreReport> {
+    super::measured(|| restore_drill_inner(backup, target, kek_file))
+}
+fn restore_drill_inner(backup: &Path, target: &Path, kek_file: Option<&Path>) -> Result<RestoreReport> {
     let started = Instant::now();
     let verified = Verified::load(backup, EXPECTED_SCHEMA_VERSION)?;
     let secrets = verify_secrets(&verified, kek_file)?;
@@ -315,6 +318,9 @@ fn checkpoint_original(parent: &Directory, name: &OsStr) -> Result<()> {
 }
 
 pub fn restore(options: RestoreOptions<'_>) -> Result<RestoreReport> {
+    super::measured(|| restore_inner(options))
+}
+fn restore_inner(options: RestoreOptions<'_>) -> Result<RestoreReport> {
     let started = Instant::now();
     if unsafe { libc::geteuid() } != 0 {
         return fail("production restore requires the local root maintenance entry");

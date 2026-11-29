@@ -12,3 +12,6 @@ pub use kek::{MasterKey, MASTER_KEY_BYTES};
 pub use store::{load_record, delete_secret, get_secret, put_secret, register_key, rewrap_all, SecretRecord};
 
 pub mod business;
+
+#[cfg(target_os = "linux")]
+pub mod rotation;
