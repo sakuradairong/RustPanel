@@ -22,6 +22,8 @@ pub struct RunnerPolicy {
     pub executables: BTreeMap<String, PathBuf>,
     pub resources: BTreeSet<String>,
     pub known_units: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nginx: Option<super::nginx::NginxPolicy>,
 }
 fn denied(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(ErrorCode::PolicyDenied, message)
@@ -94,6 +96,15 @@ impl RunnerPolicy {
             }
         }
         let args = match &request.action {
+            Action::NginxPublish { site, spec } => {
+                if request.expected_revision.is_none() || request.timeout_ms != 60_000 {
+                    return Err(denied(
+                        "Nginx requires a baseline hash and the bounded transaction budget",
+                    ));
+                }
+                super::nginx::prepare(self, site, Some(spec))?;
+                vec![] // The Nginx executor owns every command argument.
+            }
             Action::IptablesList => vec!["-L".into(), "-n".into(), "--line-numbers".into()],
             Action::UfwStatus => vec!["status".into()],
             // Free-form extension arguments need a separately designed semantic policy.
@@ -173,6 +184,15 @@ pub(crate) struct PreparedCommand {
     args: Vec<String>,
 }
 impl PreparedCommand {
+    pub(crate) fn with_args(&self, args: Vec<String>) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            executable: self
+                .executable
+                .try_clone()
+                .map_err(|e| denied(e.to_string()))?,
+            args,
+        })
+    }
     pub(crate) fn command(&self) -> Command {
         // Pin the checked inode across exec. This also prevents a path replacement race.
         let fd = self.executable.as_raw_fd();

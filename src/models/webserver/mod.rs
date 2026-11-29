@@ -1,6 +1,7 @@
 pub mod apache;
 pub mod caddy;
 pub mod config;
+pub mod nginx;
 
 use std::fmt;
 

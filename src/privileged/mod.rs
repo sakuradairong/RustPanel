@@ -17,6 +17,8 @@ pub mod host;
 #[cfg(target_os = "linux")]
 pub mod journal;
 #[cfg(target_os = "linux")]
+pub mod nginx;
+#[cfg(target_os = "linux")]
 pub mod policy;
 #[cfg(target_os = "linux")]
 pub mod protocol;

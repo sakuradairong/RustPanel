@@ -1,0 +1,15 @@
+{
+  "allowed_uids": [1000],
+  "executables": {"nginx.publish": "/usr/sbin/nginx"},
+  "resources": ["nginx:example"],
+  "known_units": [],
+  "nginx": {
+    "sites_dir": "/etc/nginx/rustpanel.d",
+    "main_config": "/etc/nginx/nginx.conf",
+    "roots": ["/srv/www/example"],
+    "listen_ports": [80],
+    "recovery_probes": {
+      "example": {"port": 80, "host": "example.com", "path": "/", "status": 200}
+    }
+  }
+}

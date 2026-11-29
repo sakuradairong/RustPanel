@@ -35,6 +35,7 @@ fn fixture(body: &str) -> (tempfile::TempDir, RunnerPolicy, OperationRequest) {
     };
     let request = OperationRequest::new("op-1".into(), 7, action);
     let policy = RunnerPolicy {
+        nginx: None,
         allowed_uids: BTreeSet::from([unsafe { libc::geteuid() }]),
         executables: BTreeMap::from([("systemctl.restart".into(), exe)]),
         resources: BTreeSet::from(["service:demo.service".into()]),

@@ -134,6 +134,12 @@ pub fn tokenize_iptables_rule(rule: &str) -> Result<Vec<String>, RunnerError> {
 
 pub fn validate_action(action: &Action) -> Result<(), RunnerError> {
     match action {
+        Action::NginxPublish { site, spec } => {
+            if !crate::models::webserver::nginx::site_id(site) {
+                return Err(RunnerError::Rejected("invalid managed site id".into()));
+            }
+            spec.validate().map_err(RunnerError::Rejected)
+        }
         Action::IptablesList | Action::UfwStatus => Ok(()),
         Action::IptablesAppend { chain, args } => {
             validate_chain(chain)?;

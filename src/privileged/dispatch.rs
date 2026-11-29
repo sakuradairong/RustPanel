@@ -221,6 +221,8 @@ fn convert_result(
         || result.resource != request.resource
         || result.generation != request.generation
         || result.state == OperationState::Unknown
+        || result.state == OperationState::NeedsAttention
+        || result.state == OperationState::Compensated
         || (result.state == OperationState::Succeeded) != (result.exit_code == Some(0))
     {
         return Err(RunnerError::Unknown { operation_id: req.operation_id,

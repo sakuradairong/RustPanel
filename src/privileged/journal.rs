@@ -180,9 +180,14 @@ impl Journal {
         self.generations.get(resource).copied().unwrap_or(0)
     }
     pub(crate) fn blocked(&self, resource: &str) -> bool {
-        self.results
-            .values()
-            .any(|r| r.resource == resource && r.state == OperationState::Unknown)
+        self.results.values().any(|r| {
+            (r.resource == resource
+                || (resource.starts_with("nginx:") && r.resource.starts_with("nginx:")))
+                && matches!(
+                    r.state,
+                    OperationState::Unknown | OperationState::NeedsAttention
+                )
+        })
     }
     fn encode(record: &Record) -> Result<Vec<u8>, ProtocolError> {
         let payload = serde_json::to_string(record).map_err(unavailable)?;

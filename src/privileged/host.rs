@@ -29,6 +29,14 @@ impl Runner {
     }
     pub fn validate(&self, request: &OperationRequest) -> Result<(), ProtocolError> {
         self.policy.prepare(request)?;
+        if let super::Action::NginxPublish { site, .. } = &request.action {
+            if Some(self.observe_nginx(site)?.observed_hash) != request.expected_revision {
+                return Err(ProtocolError::new(
+                    ErrorCode::Conflict,
+                    "Nginx drift: discover then explicitly adopt",
+                ));
+            }
+        }
         if request.expected_revision.is_some() {
             if let super::Action::Systemctl {
                 unit: Some(unit), ..
@@ -38,6 +46,16 @@ impl Runner {
             }
         }
         self.preconditions(request)
+    }
+    pub fn observe_nginx(
+        &self,
+        site: &str,
+    ) -> Result<super::protocol::NginxObservation, ProtocolError> {
+        super::nginx::observe(
+            &self.policy,
+            site,
+            self.journal.generation(&format!("nginx:{site}")),
+        )
     }
     /// Observation never accepts a journal operation or advances fencing.
     pub async fn observe_unit(
@@ -149,6 +167,19 @@ impl Runner {
         }
         let prepared = self.policy.prepare(&request)?;
         self.preconditions(&request)?;
+        if let super::Action::NginxPublish { site, spec } = &request.action {
+            if Some(self.observe_nginx(site)?.observed_hash) != request.expected_revision {
+                return Err(ProtocolError::new(
+                    ErrorCode::Conflict,
+                    "Nginx drift: discover then explicitly adopt",
+                ));
+            }
+            let context = super::nginx::prepare(&self.policy, site, Some(spec))?;
+            context.check_expected(request.expected_revision.as_deref())?;
+            self.journal.accept(&request, peer_uid)?;
+            let result = super::nginx::publish(context, prepared, &request, peer_uid, spec).await;
+            return Ok(self.complete(&request, peer_uid, result));
+        }
         if let Some(revision) = &request.expected_revision {
             let super::Action::Systemctl {
                 unit: Some(unit), ..
@@ -181,20 +212,28 @@ impl Runner {
                 }
             }
         }
+        Ok(self.complete(&request, peer_uid, result))
+    }
+    fn complete(
+        &mut self,
+        request: &OperationRequest,
+        peer_uid: u32,
+        result: OperationResult,
+    ) -> OperationResult {
         if self.journal.complete(result.clone()).is_err() {
             let unknown = OperationResult::unknown(
-                &request,
+                request,
                 peer_uid,
                 "action may have occurred; final result persistence failed",
             );
             self.journal.remember_unknown(unknown.clone());
-            return Ok(unknown);
+            return unknown;
         }
-        Ok(result)
+        result
     }
 }
 
-async fn execute(
+pub(crate) async fn execute(
     prepared: PreparedCommand,
     request: &OperationRequest,
     peer_uid: u32,

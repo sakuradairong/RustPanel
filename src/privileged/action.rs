@@ -27,6 +27,10 @@ impl SystemctlVerb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    NginxPublish {
+        site: String,
+        spec: crate::models::webserver::nginx::NginxSpec,
+    },
     IptablesList,
     UfwStatus,
     /// Append a rule: chain + already-tokenized arguments (never a shell string).
@@ -52,6 +56,7 @@ pub enum Action {
 impl Action {
     pub fn resource(&self) -> String {
         match self {
+            Self::NginxPublish { site, .. } => format!("nginx:{site}"),
             Self::Systemctl {
                 unit: Some(unit), ..
             } => format!("service:{unit}"),
@@ -62,6 +67,7 @@ impl Action {
 
     pub fn id(&self) -> &'static str {
         match self {
+            Self::NginxPublish { .. } => "nginx.publish",
             Self::IptablesList => "iptables.list",
             Self::UfwStatus => "ufw.status",
             Self::IptablesAppend { .. } => "iptables.append",
@@ -80,6 +86,7 @@ impl Action {
     /// Default wall-clock timeout for this action.
     pub fn timeout_ms(&self) -> u64 {
         match self {
+            Self::NginxPublish { .. } => 60_000,
             Self::Systemctl {
                 verb: SystemctlVerb::Start | SystemctlVerb::Stop | SystemctlVerb::Restart,
                 ..

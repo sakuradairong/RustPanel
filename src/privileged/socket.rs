@@ -122,6 +122,9 @@ impl RunnerServer {
             ));
         }
         let response = match request.command {
+            Command::ObserveNginx { site } => Response::NginxObservation {
+                observation: self.runner.observe_nginx(&site)?,
+            },
             Command::ObserveUnit { unit } => Response::UnitObservation {
                 observation: self.runner.observe_unit(&unit).await?,
             },
@@ -157,6 +160,20 @@ pub struct RunnerClient {
     server_uid: u32,
 }
 impl RunnerClient {
+    pub async fn observe_nginx(&self, site: &str) -> Result<NginxObservation, ProtocolError> {
+        match self
+            .call(
+                Command::ObserveNginx { site: site.into() },
+                IO_TIMEOUT_MS * 2,
+            )
+            .await?
+        {
+            Response::NginxObservation { observation } if observation.site == site => {
+                Ok(observation)
+            }
+            _ => Err(transport("unexpected nginx observation")),
+        }
+    }
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),

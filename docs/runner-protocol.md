@@ -135,3 +135,58 @@ queued 取消在同一短事务落 cancelled、释放租约，零宿主副作用
 启用 Jobs 时持久化全局租约记录；旧 service/firewall **写**入口在 audit intent 事务中使用相同锁，避免绕过未确认 job。旧入口仍使用显式 `RP_RUNNER_GENERATION` 安装 epoch，不自行提高 epoch；Jobs 使用数据库分配值。旧入口的 unknown 保留以原 operation_id 标识的租约，需要离线人工核对；本切片的 Jobs reconcile 只处理 jobs 表中的执行。没有启用 Jobs 引擎的 Local/旧兼容调用保持原行为。
 
 本地测试使用真实 Actix、schema 9 SQLite、RunnerClient/RunnerServer socket 与 Journal，systemctl 可执行文件为 server-owned 无害状态 fixture。没有执行 VM 上的实际系统服务，也未验证断电、磁盘满、cgroup 或跨 UID 部署；这些证据仍需 Ubuntu 24.04 原生验收。
+
+## 切片 #4：managed Nginx 原子流程（RP-27）
+
+控制库新增 `010_managed_resources`，期望 schema **10**；001–009 原字节/checksum 保持不变。010 在同一迁移事务中按外键依赖顺序复制/重建计划及其子表，保留原计划、作业、事件、索引/触发器、事件序号及资源租约高水位。新增 `managed_resources` 与 `managed_config_versions`，记录 owner/controller、revision、结构化 spec_hash、磁盘 observed_hash、来源、adopt 原配置及已提交配置版本。版本与 job success、审计、租约释放在同一个控制库事务提交；DB 失败不重跑宿主动作。
+
+### 安装契约
+
+该动作显式 opt-in，原 status-only policy 不改变。参考 [Nginx policy](../config/runner-policy-nginx.json.example)：安装者固定真实 panel UID、无 symlink 的绝对 nginx executable、主配置、专用站点目录、可用监听端口、静态 root 根及每个站点的恢复探针。`resources` 必须逐个允许 `nginx:<site_id>`；文件只能为 `<sites_dir>/<site_id>.conf`，site_id 限 1–64 个字母数字/下划线/连字符。不接收客户端文件路径、命令参数或 nginx 配置文本。
+
+主配置必须在 http 上下文中包含**独立一行且恰好一次** `include /etc/nginx/rustpanel.d/*.conf;`（路径与 policy 一致），该目录只用于受管 server blocks。安装者负责核对它位于正确上下文、不重复 include 或从其他位置再次引用目标站点；真实 `nginx -t` 是最终语法门禁。原始主配置与其他已有配置是 root 管理的可信部署输入，不是面板上传内容；该切片不支持导入任意主配置或完整 Nginx 配置语言。候选主配置创建在原主配置同目录，保持 nginx 的相对 include 解析基准；执行 `nginx -t -c <temporary-main>`，发布后执行 `nginx -c <policy-main> -s reload`，没有 shell 或 systemctl fallback。
+
+目录、文件、执行路径逐组件 O_NOFOLLOW 并校验 server 所有权/写权限；站点/主配置为单硬链接普通文件，单文件最多 32 KiB，其他站点最多 128、目录条目最多 512。静态 root 必须存在于 allowlist 下、所有组件禁止 symlink；生成配置还包含 `disable_symlinks on`。policy 提供的 executable inode 固定到 FD，子进程继承已有清洗环境、进程组、输出/退出确认边界。
+
+默认 runner systemd 模板仍是 status-only。部署此策略前，需按真实 Nginx 的 PID/log/cache 路径和权限配置受限的 ReadWritePaths（站点目录、主配置目录用于临时校验、nginx 实际运行目录/日志等）及 nginx -t 打开监听端口所需的能力；不能直接将 status-only 模板当作完成 Nginx 部署。安装者应保证 Nginx master 与 runner 能读新生成的 0600 配置，面板不能写这些目录。主线 Ubuntu 24.04 的真实 nginx/systemd/跨 UID 验收仍待完成。
+
+### API 与结构化字段
+
+```text
+GET  /api/v1/webserver/managed/example/discover
+  -> site, exists, content, observed_hash, source, generation,
+     owner="observed"（未接管）或 "managed", revision, spec_hash, baseline, drift
+POST /api/v1/webserver/managed/example/adopt
+  {"observed_hash":"<discover 返回的磁盘 hash>"}
+  -> managed resource（控制库写，绝不写/重载宿主）
+POST /api/v1/changes/preview
+  {"resource_id":"example","action_kind":"nginx_publish","spec":{
+    "server_name":"example.com","listen":80,"root":"/srv/www/example","enabled":true
+  }}
+POST /api/v1/changes/apply
+  {"plan_id":"...","plan_hash":"...","idempotency_key":"..."}
+  -> 202 + Location + job
+```
+
+后续 get_change/get_job/reconcile/cancel 复用原六个 API；按资源重新检查 `site:write`（systemd 仍是 `service:write`），包含 worker 派发前、幂等重放、查询/恢复/取消。Viewer 全部 403。preview 的零写指零宿主写：它只观察/hash/校验策略并存控制库计划，不运行 nginx -t、不创建候选、不写 journal。discover 连控制库也不写；未接管资源的 observed 状态是只读发现结果，显式 adopt 才持久化 managed 基线。
+
+spec 严格拒绝未知字段（包括 `extra_config`/ssl/index），只允许合法 DNS 名、非零且 allowlisted 的 listen、布尔 enabled、二选一的静态 root 或 `http(s)://host[:port][/literal-path]` proxy_pass。URL 禁止 userinfo、query/fragment、变量、控制字符和路径穿越。root 为绝对字面路径，无空白/控制符/指令分隔符/遍历；runner 独立复核，不信 panel 校验。enabled=false 以受管配置返回 503 停用业务路由，保留监听和指纹健康位置，用于证明停用配置已生效。TLS/ACME 与任意 Nginx 指令不属于此切片。
+
+首次创建也先 discover（exists=false，专用 absence hash）再显式 adopt。已存在文件的 adopt 只记录原字节/来源，不自动执行、不将任意旧文本当成结构化 spec；下一次 preview 显式提供完整目标 spec。adopt 清空旧 spec_hash、推进 revision，从而使旧计划失效。任何未确认 host job 都阻止 adopt，不能用 adopt 解锁 unknown。成功发布后 spec_hash 是规范化结构化 spec 的 SHA-256，observed_hash 是实际渲染文件字节的 SHA-256。
+
+发现目标文件与基线不同，preview/apply 返回 **409 + Nginx drift**，提示先 discover/observe 再显式 adopt；不自动接受外部更改。apply 重查控制库 revision/source/hash；runner accept 前和候选校验后、发布前再次读取磁盘基线，并核对主配置及其他站点快照。补偿前也检查线上文件仍是本操作发布的 hash；第三方变更保留原字节，不强制覆盖。外部 root 管理者仍需遵守唯一控制者/维护互斥，hash 检查并不是与任意 root 写进程之间的原子 CAS 或跨进程 exactly-once 承诺。
+
+### Runner 事务与恢复证据
+
+V1 添加 `nginx_publish {site,spec}`、`observe_nginx {site}` 和可选 `nginx` 结果证据。checked Nginx hash 使用 tuple `["nginx-checked-v1", <原 V1 tuple bytes>, expected_revision]`，expected_revision 必填且为磁盘基线 hash；旧 systemd hash/wire 保持原语义。旧 runner 会拒绝新字段/动作，绝不降级成未检查写。新 journal 的 Compensated/NeedsAttention 需匹配二进制读取，升级和离线恢复必须保留配套产物。
+
+1. 同 operation_id/hash 复用原结果，异 hash 冲突；generation 遵守持久 fencing。accept **fsync 后**才创建候选/执行命令。
+2. 将 runner 渲染候选写入站点同目录独占临时文件并 fsync 文件/目录。生成同目录临时主配置，以候选替代目标 include，保留其余站点；隐藏临时文件不匹配线上 `*.conf`。nginx -t 非零时清理候选，不触碰线上配置。
+3. 校验成功再次检查 drift，旧文件复制为隐藏备份并 fsync；用同目录 rename 发布，fsync 目录；reload；直接 TCP 到 **127.0.0.1**，发送固定 HTTP GET `/.__rustpanel_health` + 合法 Host，验证状态 200 和精确 spec_hash body。不同配置指纹防止把旧 worker 的 200 当成新配置生效；不使用环境代理、DNS 或 HTTP 重定向。该指纹是非秘密的健康响应，不是访问认证。
+4. reload/probe 已知失败时，只有磁盘仍为本次候选才恢复备份（新建站点恢复为缺失），fsync 后 reload + probe。先前受管版本要求旧指纹；任意被接管的旧配置/原文件缺失时使用 root policy 固定的 loopback host/port/path/status 恢复探针，部署者应使该探针代表其预期恢复状态。
+5. 恢复全部通过 → runner `compensated`，Jobs `compensating → compensated`，保留旧资源 revision，审计为原变更 failure，明确**仅回滚配置，数据不自动回滚**。恢复失败/外部 drift → `needs_attention`，保留租约；runner 同时阻止该 Nginx 实例其他站点的写入，避免未知配置被另一次 reload 带入。子进程退出未知时不冒险启动竞争的补偿，结果为 `unknown`。
+6. 结果包含 before_hash/after_hash/spec_hash、实际完成 stages、probe_verified/configuration_only，随 complete **fsync 后**应答。持久化失败仍是 unknown。Jobs 验证结果关联和指纹后才提交资源版本；通信丢失或 DB commit 失败使用原 operation_id **只读 inspect** 恢复，不执行 nginx、不重复发布/reload。inspect 的证据描述原操作完成时状态；后来产生的 drift 仍由下一次 discover/preview 检测。
+
+事务固定请求预算 60 秒，每次 nginx 子命令最多 5 秒/4096 bytes（最多校验、reload、恢复 reload 三次），每次 probe 总计最多 3 秒、单连接 500ms、响应 8192 bytes；加进程退出确认仍在 120 秒租约范围内。这里的 deadline 不代表能硬中断内核中阻塞的文件系统 fsync。候选和临时主配置在确认终结后按 inode 清理；已有同名暂存文件不会被覆盖或删除；未知/恢复失败时保留尚存暂存文件和备份用于人工恢复，不自动清除 journal/fencing 或断言数据已恢复。运行中 cancel 继续是请求，等待 runner 的有界事务/补偿完成；queued cancel 零宿主副作用。
+
+本地集成使用真实 Actix + SQLite + RunnerServer socket + Journal + 临时目录 + HTTP listener，仅 nginx 可执行文件为无害 fixture。它验证协议、存储、控制流与失败处理，不等同于真实 nginx reload/systemd/断电/磁盘满的 Ubuntu VM 验收。

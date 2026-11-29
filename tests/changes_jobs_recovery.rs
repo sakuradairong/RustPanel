@@ -60,7 +60,7 @@ impl Fixture {
                 dir.path().join("control.db").to_str().unwrap(),
             ))
             .unwrap();
-        assert_eq!(migrations::migrate(&pool).unwrap(), 9);
+        assert_eq!(migrations::migrate(&pool).unwrap(), 10);
         pool.get().unwrap().batch_execute("INSERT INTO rp_users (id,username,password,salt,authority,error_count,status,created_at,updated_at,password_algo,must_change_password,token_version) VALUES
             (1,'admin','hash','','admin',0,0,'2026-11-29 00:00:00','2026-11-29 00:00:00','argon2id',0,0),
             (2,'viewer','hash','','user',0,0,'2026-11-29 00:00:00','2026-11-29 00:00:00','argon2id',0,0);
@@ -92,6 +92,7 @@ esac
 "#,root=dir.path().display())).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         let policy = RunnerPolicy {
+            nginx: None,
             allowed_uids: [unsafe { libc::geteuid() }].into(),
             executables: ["start", "stop", "restart", "status"]
                 .into_iter()

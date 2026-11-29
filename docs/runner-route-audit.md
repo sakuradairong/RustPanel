@@ -1,8 +1,8 @@
-# CP0 切片 #2/#3：API 路由与宿主调用审计（RP-07/12/09）
+# CP0 切片 #2/#3/#4：API 路由与宿主调用审计（RP-07/12/09/27）
 
-范围为 `src/api/route.rs::v1()` 注册的全部 100 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
+范围为 `src/api/route.rs::v1()` 注册的全部 102 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
 
-`AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。Changes/Jobs 六个新端点均要求 service:write；包括 GET 查询，不向 Viewer 增加权限。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
+`AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。Changes/Jobs 按资源要求 systemd 的 service:write 或 Nginx 的 site:write；包括 GET 查询、reconcile 和 cancel。Nginx discover/adopt 同样要求 site:write，不向 Viewer 增加权限。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
 
 `runner_mode`：`socket` 为 panel → RunnerClient V1 → Unix socket → 独立 RunnerServer/policy/journal；`closed` 为 runner 模式中返回 501（配置有误为 503），在 RBAC 后、I/O 前拒绝。特例 firewall free-form append 已经发往 runner，但 policy 始终拒绝为 403，清单保留 `socket` 分类并在执行路径注明拒绝。`control` 仅控制 SQLite；`read` 为静态/文件元数据/受限文件/系统只读。`host_write` 表示旧入口的宿主副作用，不把控制库会话或票据写入当作宿主特权写。默认 Local 模式保留既有行为，仅供兼容/开发。
 
@@ -60,11 +60,11 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 | POST | /api/v1/firewall/port | firewall::enable_port | firewall:write | yes | socket | privileged execute / execute_audited → V1 socket → journal | RP-07/watchdog VM |
 | GET | /api/v1/webserver/status | webserver::get_webserver_status | AuthUser | possible (config test/log/module effects) | closed | nginx/apache/caddy config test + status commands | #4/RP-27 safe inspect |
 | GET | /api/v1/webserver/sites | webserver::list_nginx_sites | AuthUser | no | read | metadata/config reads (nginx/apache/caddy) | #4/RP-27 resource adoption |
-| POST | /api/v1/webserver/sites | webserver::create_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
-| DELETE | /api/v1/webserver/sites/{name} | webserver::delete_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
-| POST | /api/v1/webserver/sites/{name}/enable | webserver::enable_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
-| POST | /api/v1/webserver/sites/{name}/disable | webserver::disable_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
-| POST | /api/v1/webserver/reload | webserver::reload_nginx | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
+| POST | /api/v1/webserver/sites | webserver::create_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | Use managed discover/adopt + Changes; legacy remains closed |
+| DELETE | /api/v1/webserver/sites/{name} | webserver::delete_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | Use managed discover/adopt + Changes; legacy remains closed |
+| POST | /api/v1/webserver/sites/{name}/enable | webserver::enable_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | Use managed discover/adopt + Changes; legacy remains closed |
+| POST | /api/v1/webserver/sites/{name}/disable | webserver::disable_nginx_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | Use managed discover/adopt + Changes; legacy remains closed |
+| POST | /api/v1/webserver/reload | webserver::reload_nginx | site:write | yes | closed | direct config write/symlink/delete + test/reload | Use managed discover/adopt + Changes; legacy remains closed |
 | GET | /api/v1/webserver/apache/status | sites::apache_status | AuthUser | possible (config test/log/module effects) | closed | nginx/apache/caddy config test + status commands | #4/RP-27 safe inspect |
 | GET | /api/v1/webserver/apache/sites | sites::list_apache_sites | AuthUser | no | read | metadata/config reads (nginx/apache/caddy) | #4/RP-27 resource adoption |
 | POST | /api/v1/webserver/apache/sites | sites::create_apache_site | site:write | yes | closed | direct config write/symlink/delete + test/reload | #4/RP-27 managed config adapter |
@@ -111,9 +111,13 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 
 部署样例见 [panel unit](../deploy/rustpanel.service.example)、[runner unit](../deploy/rp-runner.service.example) 和 [协议/部署说明](runner-protocol.md)。尚未在 Ubuntu 24.04 原生 VM 验收 root:rustpanel 跨 UID/GID、docker deny、systemd hardening、真实 systemd/firewall 命令、策略越权和业务健康；本清单与无害 fixture 集成测试只构成源码/测试证据，不宣称切片 #2 的 VM DoD 或 CP0 已完成。
 
-| POST | /api/v1/changes/preview | changes::preview | service:write | no | socket | RBAC -> read-only runner observe/validate -> expiring plan | RP-12/09; VM systemd acceptance |
-| POST | /api/v1/changes/apply | changes::apply | service:write | yes (async job) | socket | RBAC -> short intent/job/lease transaction -> 202 -> worker -> checked runner apply | RP-12/09; VM systemd acceptance |
-| GET | /api/v1/changes/{id} | changes::get_change | service:write | no | control | RBAC -> persisted change/plan/job | RP-12/09; VM systemd acceptance |
-| GET | /api/v1/jobs/{id} | changes::get_job | service:write | no | control | RBAC -> persisted state/result/events | RP-12/09; VM systemd acceptance |
-| POST | /api/v1/jobs/{id}/reconcile | changes::reconcile | service:write | no | socket | RBAC -> reconciling -> runner inspect only -> durable evidence | RP-12/09; VM systemd acceptance |
-| POST | /api/v1/jobs/{id}/cancel | changes::cancel | service:write | no | control | RBAC -> queued cancellation or running cancellation request | RP-12/09; VM systemd acceptance |
+| POST | /api/v1/changes/preview | changes::preview | service:write (systemd) / site:write (Nginx) | no | socket | RBAC -> read-only runner observe/hash/policy -> expiring typed plan | RP-12/09/27; native VM acceptance |
+| POST | /api/v1/changes/apply | changes::apply | service:write (systemd) / site:write (Nginx) | yes (async job) | socket | RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction | RP-12/09/27; native VM acceptance |
+| GET | /api/v1/changes/{id} | changes::get_change | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> persisted change/plan/job | RP-12/09/27; native VM acceptance |
+| GET | /api/v1/jobs/{id} | changes::get_job | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> persisted state/result/events | RP-12/09/27; native VM acceptance |
+| POST | /api/v1/jobs/{id}/reconcile | changes::reconcile | service:write (systemd) / site:write (Nginx) | no | socket | RBAC -> reconciling -> runner inspect only -> durable evidence | RP-12/09/27; native VM acceptance |
+| POST | /api/v1/jobs/{id}/cancel | changes::cancel | service:write (systemd) / site:write (Nginx) | no | control | RBAC -> queued cancellation or running cancellation request | RP-12/09/27; native VM acceptance |
+| GET | /api/v1/webserver/managed/{name}/discover | webserver::discover_managed | site:write | no | socket | RBAC -> runner observe_nginx allowlist/hash/source; no journal or host write | RP-27; native Nginx VM acceptance |
+| POST | /api/v1/webserver/managed/{name}/adopt | webserver::adopt_managed | site:write | no | socket | RBAC -> runner observe hash -> explicit baseline/version/audit transaction; no host write | RP-27; native Nginx VM acceptance |
+
+Nginx 受管写仅走 Changes/Jobs：runner 独立渲染、验证候选、原子发布/fsync、reload、loopback probe；失败回滚配置并验证恢复。旧自由配置、独立 reload 和 symlink enable/disable 路由继续关闭，避免绕过 drift/租约。discover/adopt 不执行 nginx 命令、不写宿主或 journal；adopt 明确提交 observed_hash，只写控制库基线/版本/审计。

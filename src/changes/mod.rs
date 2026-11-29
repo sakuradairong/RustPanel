@@ -1,6 +1,7 @@
-//! One managed systemd change, with durable queueing and inspect-only recovery.
+//! Managed systemd and Nginx changes, with durable queueing and inspect-only recovery.
 //! No DB connection, lock or transaction crosses a runner await.
 mod model;
+pub mod nginx;
 pub(crate) mod store;
 use crate::{
     privileged::{
@@ -102,22 +103,27 @@ impl Changes {
         let plan = self
             .db(move |c| {
                 let p = store::plan(c, &read.plan_id)?;
+                store::authorize_kind(c, actor, &p.resource_kind)?;
                 store::check_plan(&p, actor, &read)?;
                 Ok(p)
             })
             .await?;
-        let observed = self.runner.observe_unit(&plan.resource_id).await?;
-        if observed.revision != plan.expected_revision {
-            return Err(Error::conflict("unit drifted; preview again"));
-        }
-        let generation = i64::try_from(observed.generation)
-            .map_err(|_| Error::conflict("generation exhausted"))?;
+        let generation = if plan.resource_kind == "nginx_site" {
+            self.nginx_generation(&plan).await?
+        } else {
+            let observed = self.runner.observe_unit(&plan.resource_id).await?;
+            if observed.revision != plan.expected_revision {
+                return Err(Error::conflict("unit drifted; preview again"));
+            }
+            i64::try_from(observed.generation)
+                .map_err(|_| Error::conflict("generation exhausted"))?
+        };
         self.db(move |c| store::enqueue(c, actor, &input, generation))
             .await
     }
     pub async fn get_job(&self, actor: i32, id: String) -> Result<Value, Error> {
         self.db(move |c| {
-            store::authorize(c, actor)?;
+            store::authorize_job(c, actor, &id)?;
             let job = store::job(c, &id)?;
             let mut value = serde_json::to_value(&job).expect("job");
             value["result"] = job
@@ -133,16 +139,17 @@ impl Changes {
     }
     pub async fn get_change(&self, actor: i32, id: String) -> Result<Value, Error> {
         self.db(move|c| {
-            store::authorize(c,actor)?;
+            store::authorize_any(c,actor)?;
             let p:Plan=sql_query("SELECT p.* FROM change_plans p JOIN changes c ON c.plan_id=p.plan_id WHERE c.change_id=?")
                 .bind::<Text,_>(&id).get_result(c)?;
+            store::authorize_kind(c,actor,&p.resource_kind)?;
             let j:Job=sql_query("SELECT * FROM jobs WHERE change_id=?").bind::<Text,_>(&id).get_result(c)?;
             Ok(json!({"change_id":id,"status":j.state,"plan":p.view(),"jobs":[j]}))
         }).await
     }
     pub async fn cancel(&self, actor: i32, id: String) -> Result<Job, Error> {
         self.db(move |c| {
-            store::authorize(c, actor)?;
+            store::authorize_job(c, actor, &id)?;
             store::cancel(c, &id)
         })
         .await
@@ -156,7 +163,7 @@ impl Changes {
     ) -> Result<Job, Error> {
         // Persist only bounded typed evidence, never arbitrary command stdout/stderr.
         let result=result.map(|r|json!({"operation_id":r.operation_id,"request_hash":r.request_hash,"resource":r.resource,
-            "generation":r.generation,"state":r.state,"exit_code":r.exit_code,"unit_state":r.unit_state}).to_string());
+            "generation":r.generation,"state":r.state,"exit_code":r.exit_code,"unit_state":r.unit_state,"nginx":r.nginx}).to_string());
         let (id, from, to, detail) = (
             j.job_id.clone(),
             j.state.clone(),
@@ -208,6 +215,94 @@ impl Changes {
                 )
                 .await;
         }
+        if let crate::privileged::Action::NginxPublish { site, spec } = &request.action {
+            if result.state == OperationState::NeedsAttention {
+                return self
+                    .advance(
+                        &j,
+                        "needs_attention",
+                        "Nginx recovery unconfirmed; lease retained; data is not rolled back",
+                        Some(&result),
+                    )
+                    .await;
+            }
+            if result.state != OperationState::Failed {
+                let expected_hash = crate::privileged::protocol::digest(
+                    spec.render().map_err(|e| Error::new(503, e))?.as_bytes(),
+                );
+                let verified = result.nginx.as_ref().is_some_and(|e| {
+                    e.site == *site
+                        && e.spec_hash == spec.spec_hash()
+                        && Some(&e.before_hash) == request.expected_revision.as_ref()
+                        && e.probe_verified
+                        && e.configuration_only
+                        && e.after_hash.as_deref()
+                            == Some(if result.state == OperationState::Compensated {
+                                e.before_hash.as_str()
+                            } else {
+                                expected_hash.as_str()
+                            })
+                });
+                if !verified {
+                    return self
+                        .advance(
+                            &j,
+                            if recovery {
+                                "needs_attention"
+                            } else {
+                                "unknown"
+                            },
+                            "Nginx postcondition evidence invalid; lease retained",
+                            Some(&result),
+                        )
+                        .await;
+                }
+                if result.state == OperationState::Compensated {
+                    let j = self
+                        .advance(
+                            &j,
+                            "compensating",
+                            "runner compensated configuration; verifying durable recovery evidence",
+                            Some(&result),
+                        )
+                        .await?;
+                    return self.advance(&j,"compensated","configuration rollback + reload + probe verified; application data is NOT automatically rolled back",Some(&result)).await;
+                }
+                let j = if recovery {
+                    j
+                } else {
+                    self.advance(&j,"verifying","runner candidate validation, atomic publish, reload and fingerprint probe verified",Some(&result)).await?
+                };
+                return self
+                    .advance(
+                        &j,
+                        if recovery {
+                            "verified_success"
+                        } else {
+                            "succeeded"
+                        },
+                        "configuration version committed; application data is not part of rollback",
+                        Some(&result),
+                    )
+                    .await;
+            }
+        } else if !matches!(
+            result.state,
+            OperationState::Succeeded | OperationState::Failed
+        ) {
+            return self
+                .advance(
+                    &j,
+                    if recovery {
+                        "needs_attention"
+                    } else {
+                        "unknown"
+                    },
+                    "unexpected runner result",
+                    Some(&result),
+                )
+                .await;
+        }
         if result.state == OperationState::Failed {
             return self
                 .advance(
@@ -245,7 +340,8 @@ impl Changes {
         let id = j.change_id.clone();
         let auth=self.db(move|c| {
             let p:Plan=sql_query("SELECT p.* FROM change_plans p JOIN changes c ON c.plan_id=p.plan_id WHERE c.change_id=?").bind::<Text,_>(id).get_result(c)?;
-            store::authorize(c,p.created_by)?;
+            store::authorize_kind(c,p.created_by,&p.resource_kind)?;
+            nginx::check_baseline(c,&p)?;
             if p.expires_at<=now() {return Err(Error::conflict("plan expired before dispatch"));}
             Ok(())
         }).await;
@@ -287,7 +383,7 @@ impl Changes {
     pub async fn reconcile(&self, actor: i32, id: String) -> Result<Job, Error> {
         let j = self
             .db(move |c| {
-                store::authorize(c, actor)?;
+                store::authorize_job(c, actor, &id)?;
                 store::recover_expired(c)?;
                 let j = store::job(c, &id)?;
                 store::transition(

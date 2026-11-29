@@ -88,6 +88,8 @@ pub fn v1() -> actix_web::Scope {
             )
             .service(
                 web::scope("/webserver")
+                    .service(web::resource("/managed/{name}/discover").route(web::get().to(v1::webserver::discover_managed)))
+                    .service(web::resource("/managed/{name}/adopt").route(web::post().to(v1::webserver::adopt_managed)))
                     .service(web::resource("/status").route(web::get().to(v1::webserver::get_webserver_status)))
                     .service(web::resource("/sites")
                         .route(web::get().to(v1::webserver::list_nginx_sites))

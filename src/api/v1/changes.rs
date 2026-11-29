@@ -5,13 +5,28 @@ use crate::{
     service::{db::DBPool, rbac},
 };
 use actix_web::{web, HttpResponse};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PreviewRequest {
+    Unit(PreviewInput),
+    Nginx(crate::changes::nginx::NginxPreview),
+}
 
 fn engine<'a>(
     user: &AuthUser,
     pool: &DBPool,
     engine: &'a Option<web::Data<Changes>>,
 ) -> Result<&'a Changes, actix_web::Error> {
-    rbac::require_perm(pool, user, rbac::PERM_SERVICE_WRITE)?;
+    let mut conn = pool
+        .get()
+        .map_err(|_| Error::new(503, "authorization unavailable"))?;
+    let allowed = rbac::user_has_permission(&mut conn, user.id, rbac::PERM_SERVICE_WRITE)?
+        || rbac::user_has_permission(&mut conn, user.id, rbac::PERM_SITE_WRITE)?;
+    if !allowed {
+        return Err(Error::new(403, "service:write or site:write required").into());
+    }
     engine
         .as_ref()
         .map(|data| data.get_ref())
@@ -21,14 +36,14 @@ pub async fn preview(
     user: AuthUser,
     pool: web::Data<DBPool>,
     jobs: Option<web::Data<Changes>>,
-    input: web::Json<PreviewInput>,
+    input: web::Json<PreviewRequest>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    Ok(HttpResponse::Ok().json(
-        engine(&user, &pool, &jobs)?
-            .preview(user.id, input.into_inner())
-            .await?
-            .view(),
-    ))
+    let engine = engine(&user, &pool, &jobs)?;
+    let plan = match input.into_inner() {
+        PreviewRequest::Unit(input) => engine.preview(user.id, input).await?,
+        PreviewRequest::Nginx(input) => engine.preview_nginx(user.id, input).await?,
+    };
+    Ok(HttpResponse::Ok().json(plan.view()))
 }
 pub async fn apply(
     user: AuthUser,

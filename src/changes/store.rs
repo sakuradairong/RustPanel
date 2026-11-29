@@ -21,18 +21,48 @@ struct Number {
 }
 
 pub fn authorize(conn: &mut SqliteConnection, actor: i32) -> Result<(), Error> {
+    authorize_kind(conn, actor, "systemd_unit")
+}
+pub fn authorize_kind(conn: &mut SqliteConnection, actor: i32, kind: &str) -> Result<(), Error> {
+    let permission = if kind == "nginx_site" {
+        "site:write"
+    } else {
+        "service:write"
+    };
     let active: Number = sql_query(
         "SELECT COUNT(*) AS n FROM rp_users WHERE id=? AND status=0 AND must_change_password=0",
     )
     .bind::<Integer, _>(actor)
     .get_result(conn)?;
     if active.n == 0
-        || !crate::service::rbac::user_has_permission(conn, actor, "service:write")
+        || !crate::service::rbac::user_has_permission(conn, actor, permission)
             .map_err(|_| Error::new(503, "authorization unavailable"))?
     {
-        return Err(Error::new(403, "service:write required for active user"));
+        return Err(Error::new(
+            403,
+            format!("{permission} required for active user"),
+        ));
     }
     Ok(())
+}
+pub fn authorize_any(conn: &mut SqliteConnection, actor: i32) -> Result<(), Error> {
+    match authorize(conn, actor) {
+        Err(e) if e.status == 403 => authorize_kind(conn, actor, "nginx_site"),
+        other => other,
+    }
+}
+pub fn authorize_job(conn: &mut SqliteConnection, actor: i32, id: &str) -> Result<(), Error> {
+    authorize_any(conn, actor)?;
+    let j = job(conn, id)?;
+    authorize_kind(
+        conn,
+        actor,
+        if j.resource_key.starts_with("nginx:") {
+            "nginx_site"
+        } else {
+            "systemd_unit"
+        },
+    )
 }
 pub fn plan(conn: &mut SqliteConnection, id: &str) -> Result<Plan, Error> {
     Ok(sql_query("SELECT * FROM change_plans WHERE plan_id=?")
@@ -53,7 +83,8 @@ pub fn events(conn: &mut SqliteConnection, id: &str) -> Result<Vec<Event>, Error
 }
 pub fn save_plan(conn: &mut SqliteConnection, p: &Plan) -> Result<(), Error> {
     conn.immediate_transaction(|conn| {
-        authorize(conn,p.created_by)?;
+        authorize_kind(conn,p.created_by,&p.resource_kind)?;
+        super::nginx::check_baseline(conn,p)?;
         sql_query("DELETE FROM change_plans WHERE status='previewed' AND expires_at<=?").bind::<BigInt,_>(now()).execute(conn)?;
         let count: Number=sql_query("SELECT COUNT(*) AS n FROM change_plans WHERE status='previewed'").get_result(conn)?;
         if count.n >= 1000 { return Err(Error::new(429,"preview capacity reached")); }
@@ -73,7 +104,7 @@ pub fn existing(
     actor: i32,
     input: &ApplyInput,
 ) -> Result<Option<Job>, Error> {
-    authorize(conn, actor)?;
+    authorize_any(conn, actor)?;
     #[derive(QueryableByName)]
     struct Existing {
         #[diesel(sql_type = Text)]
@@ -87,6 +118,7 @@ pub fn existing(
         .bind::<Text,_>(&input.idempotency_key).get_result(conn).optional()?;
     match row {
         Some(row) if row.plan_hash == input.plan_hash && row.created_by == actor => {
+            authorize_job(conn, actor, &row.job_id)?;
             Ok(Some(job(conn, &row.job_id)?))
         }
         Some(_) => Err(Error::conflict(
@@ -156,7 +188,9 @@ pub fn enqueue(
     conn.immediate_transaction(|conn| {
         if let Some(job)=existing(conn,actor,input)? { return Ok(job); }
         let p=plan(conn,&input.plan_id)?;
+        authorize_kind(conn,actor,&p.resource_kind)?;
         check_plan(&p,actor,input)?;
+        super::nginx::check_baseline(conn,&p)?;
         let job_id=id("job");
         let operation_id=id("operation");
         let action=p.action()?;
@@ -185,12 +219,19 @@ fn allowed(from: &str, to: &str) -> bool {
         (from, to),
         ("queued", "claimed" | "cancelled")
             | ("claimed", "running" | "failed" | "unknown")
-            | ("running", "verifying" | "failed" | "unknown")
+            | (
+                "running",
+                "verifying" | "failed" | "unknown" | "compensating" | "needs_attention"
+            )
             | ("verifying", "succeeded" | "failed" | "unknown")
             | ("unknown" | "needs_attention", "reconciling")
             | (
                 "reconciling",
-                "verified_success" | "failed" | "needs_attention" | "unknown"
+                "verified_success" | "failed" | "needs_attention" | "unknown" | "compensating"
+            )
+            | (
+                "compensating",
+                "compensated" | "needs_attention" | "unknown"
             )
     )
 }
@@ -209,13 +250,14 @@ pub fn transition(
         let old=job(conn,id)?;
         if old.state != from { return Err(Error::conflict("job already advanced")); }
         let terminal=matches!(to,"succeeded"|"verified_success"|"failed"|"cancelled"|"compensated");
+        if matches!(to,"succeeded"|"verified_success") { super::nginx::commit(conn,&old)?; }
         sql_query("UPDATE jobs SET state=?,detail=?,result_json=COALESCE(?,result_json),updated_at=?,finished_at=? WHERE job_id=? AND state=?")
             .bind::<Text,_>(to).bind::<Text,_>(detail).bind::<Nullable<Text>,_>(result)
             .bind::<BigInt,_>(now()).bind::<Nullable<BigInt>,_>(terminal.then(now))
             .bind::<Text,_>(id).bind::<Text,_>(from).execute(conn)?;
         sql_query("UPDATE changes SET status=? WHERE change_id=?").bind::<Text,_>(to).bind::<Text,_>(&old.change_id).execute(conn)?;
         if terminal || matches!(to,"unknown"|"needs_attention") {
-            let outcome=match to { "succeeded"|"verified_success" => Outcome::Success, "failed"=>Outcome::Failure,"cancelled"=>Outcome::Rejected,_=>Outcome::Unknown };
+            let outcome=match to { "succeeded"|"verified_success" => Outcome::Success, "failed"|"compensated"=>Outcome::Failure,"cancelled"=>Outcome::Rejected,_=>Outcome::Unknown };
             audit::complete_intent_conn(conn,&IntentHandle { id:old.audit_intent_id,operation_id:old.operation_id },outcome,None,
                 json!({"job_id":id,"state":to,"detail":detail,"cancel_requested":old.cancel_requested!=0}),None)?;
         }
@@ -261,7 +303,7 @@ pub fn cancel(conn: &mut SqliteConnection, id: &str) -> Result<Job, Error> {
 }
 pub fn recover_expired(conn: &mut SqliteConnection) -> Result<(), Error> {
     conn.immediate_transaction(|conn| {
-        let jobs:Vec<Job>=sql_query("SELECT j.* FROM jobs j JOIN resource_leases l ON l.resource_key=j.resource_key AND l.holder_job_id=j.job_id WHERE j.state IN ('claimed','running','verifying','reconciling') AND l.lease_expires_at<=?")
+        let jobs:Vec<Job>=sql_query("SELECT j.* FROM jobs j JOIN resource_leases l ON l.resource_key=j.resource_key AND l.holder_job_id=j.job_id WHERE j.state IN ('claimed','running','verifying','reconciling','compensating') AND l.lease_expires_at<=?")
             .bind::<BigInt,_>(now()).load(conn)?;
         for j in jobs { transition(conn,&j.job_id,&j.state,"unknown","worker lease expired; inspect original operation only",None)?; }
         Ok(())

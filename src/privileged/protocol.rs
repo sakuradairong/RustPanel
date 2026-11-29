@@ -94,7 +94,7 @@ pub struct OperationRequest {
     pub action: Action,
     pub timeout_ms: u64,
     pub output_limit: usize,
-    /// Checked systemd extension: old V1 servers reject this field, never downgrade.
+    /// Checked host extension: old V1 servers reject this field, never downgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<String>,
 }
@@ -126,9 +126,14 @@ impl OperationRequest {
         ))
         .expect("typed request serialization");
         match &self.expected_revision {
-            Some(revision) => digest(
-                &serde_json::to_vec(&("systemd-checked-v1", bytes, revision)).expect("typed hash"),
-            ),
+            Some(revision) => {
+                let domain = if matches!(self.action, Action::NginxPublish { .. }) {
+                    "nginx-checked-v1"
+                } else {
+                    "systemd-checked-v1"
+                };
+                digest(&serde_json::to_vec(&(domain, bytes, revision)).expect("typed hash"))
+            }
             None => digest(&bytes),
         }
     }
@@ -144,12 +149,12 @@ impl OperationRequest {
                             | super::SystemctlVerb::Stop
                             | super::SystemctlVerb::Restart,
                         unit: Some(_)
-                    }
+                    } | Action::NginxPublish { .. }
                 )
             {
                 return Err(ProtocolError::new(
                     ErrorCode::InvalidRequest,
-                    "invalid checked systemd request",
+                    "invalid checked host request",
                 ));
             }
         }
@@ -198,6 +203,29 @@ pub fn check_id(id: &str) -> Result<(), ProtocolError> {
     }
     Ok(())
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NginxObservation {
+    pub site: String,
+    pub exists: bool,
+    pub observed_hash: String,
+    pub content: String,
+    pub source: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NginxEvidence {
+    pub site: String,
+    pub before_hash: String,
+    /// Actual final disk hash; None when it cannot be safely observed.
+    pub after_hash: Option<String>,
+    pub spec_hash: String,
+    pub stages: Vec<String>,
+    pub probe_verified: bool,
+    pub configuration_only: bool,
+}
 pub(crate) fn digest(bytes: &[u8]) -> String {
     let mut sha = Sha256::new();
     sha.input(bytes);
@@ -222,6 +250,7 @@ pub enum Command {
     Apply(OperationRequest),
     Inspect { operation_id: String },
     ObserveUnit { unit: String },
+    ObserveNginx { site: String },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,6 +258,8 @@ pub enum OperationState {
     Succeeded,
     Failed,
     Unknown,
+    Compensated,
+    NeedsAttention,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +277,8 @@ pub struct OperationResult {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_state: Option<UnitObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nginx: Option<Box<NginxEvidence>>,
 }
 impl OperationResult {
     pub(crate) fn unknown(request: &OperationRequest, peer_uid: u32, detail: &str) -> Self {
@@ -261,12 +294,16 @@ impl OperationResult {
             stderr: String::new(),
             detail: detail.into(),
             unit_state: None,
+            nginx: None,
         }
     }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    NginxObservation {
+        observation: NginxObservation,
+    },
     UnitObservation {
         observation: UnitObservation,
     },

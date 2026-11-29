@@ -108,6 +108,7 @@ impl Fixture {
             "iptables.append",
         ];
         let policy = RunnerPolicy {
+            nginx: None,
             allowed_uids: BTreeSet::from([unsafe { libc::geteuid() }]),
             executables: actions
                 .into_iter()

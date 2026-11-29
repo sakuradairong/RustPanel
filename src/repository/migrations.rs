@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::service::db::DBPool;
 
 /// Product binary expects this schema version after a successful migrate.
-pub const EXPECTED_SCHEMA_VERSION: i64 = 9;
+pub const EXPECTED_SCHEMA_VERSION: i64 = 10;
 
 /// Bookkeeping table for applied migrations. Created outside numbered SQL so the
 /// runner can always inspect history even on a blank database.
@@ -102,6 +102,7 @@ const MIGRATIONS: &[Migration] = &[
         name: "009_changes_jobs",
         sql: include_str!("sql/009_changes_jobs.sql"),
     },
+    Migration { version: 10, name: "010_managed_resources", sql: include_str!("sql/010_managed_resources.sql") },
 ];
 
 #[derive(QueryableByName)]
@@ -513,7 +514,46 @@ mod tests {
             .is_empty());
     }
     #[test]
-    fn schema_eight_upgrades_only_by_appending_nine_and_preserves_history() {
+    fn schema_nine_upgrade_preserves_live_plan_references_and_all_checksums() {
+        let file = NamedTempFile::new().unwrap();
+        let pool = pool_for(file.path());
+        let mut conn = pool.get().unwrap();
+        conn.batch_execute("PRAGMA foreign_keys=ON;").unwrap();
+        conn.batch_execute(ENSURE_MIGRATIONS_TABLE).unwrap();
+        for migration in &MIGRATIONS[..9] {
+            conn.batch_execute(migration.sql).unwrap();
+            record_migration(&mut conn,migration,&checksum(migration.sql)).unwrap();
+        }
+        let before=applied_versions(&mut conn).unwrap();
+        conn.batch_execute("INSERT INTO change_plans VALUES('p','c','systemd_unit','demo.service','start','revision','hash','[]','{}','none',0,'applied',1,0);
+            INSERT INTO changes VALUES('c','p','hash','key','queued',1,0);").unwrap();
+        let intent=crate::audit::begin_intent_conn(&mut conn,crate::audit::IntentSpec{
+            operation_id:"migration-operation".into(),actor_id:None,request_id:None,
+            action:"systemctl.start".into(),resource:Some("service:demo.service".into()),
+            params:serde_json::json!({}),ip:None,
+        }).unwrap();
+        sql_query("INSERT INTO jobs(job_id,change_id,operation_id,resource_key,lease_generation,state,detail,request_json,audit_intent_id,created_at,updated_at) VALUES('j','c','migration-operation','service:demo.service',7,'unknown','retained','{}',?,0,0)")
+            .bind::<BigInt,_>(intent.id).execute(&mut conn).unwrap();
+        conn.batch_execute("INSERT INTO resource_leases VALUES('service:demo.service',7,'j',0);").unwrap();
+        drop(conn);
+        assert_eq!(migrate(&pool).unwrap(),10);
+        let mut conn=pool.get().unwrap();
+        assert_eq!(&applied_versions(&mut conn).unwrap()[..9],before);
+        let count:CountRow=sql_query("SELECT COUNT(*) AS count FROM changes c JOIN change_plans p ON p.plan_id=c.plan_id WHERE c.change_id='c' AND p.resource_kind='systemd_unit'").get_result(&mut conn).unwrap();
+        assert_eq!(count.count,1);
+        let retained:CountRow=sql_query("SELECT COUNT(*) AS count FROM jobs j JOIN job_events e ON e.job_id=j.job_id JOIN resource_leases l ON l.holder_job_id=j.job_id WHERE j.state='unknown' AND l.generation=7 AND e.state='unknown'").get_result(&mut conn).unwrap();
+        assert_eq!(retained.count,1);
+        conn.batch_execute("UPDATE jobs SET state='reconciling' WHERE job_id='j';").unwrap();
+        let events:CountRow=sql_query("SELECT COUNT(*) AS count FROM job_events WHERE job_id='j'").get_result(&mut conn).unwrap();
+        assert_eq!(events.count,2);
+        conn.batch_execute("UPDATE schema_migrations SET checksum='bad-ten' WHERE version=10").unwrap();
+        drop(conn);
+        assert!(migrate(&pool).is_err());
+        assert!(verify_database_file(file.path()).is_err());
+    }
+
+    #[test]
+    fn schema_eight_upgrades_by_appending_and_preserves_history() {
         let file = NamedTempFile::new().unwrap();
         let pool = pool_for(file.path());
         let mut conn = pool.get().unwrap();
@@ -526,8 +566,8 @@ mod tests {
         assert_eq!(before.len(), 8);
         drop(conn);
         assert!(verify_database_file(file.path()).is_err());
-        assert_eq!(migrate(&pool).unwrap(), 9);
-        assert_eq!(verify_database_file(file.path()).unwrap(), 9);
+        assert_eq!(migrate(&pool).unwrap(), EXPECTED_SCHEMA_VERSION);
+        assert_eq!(verify_database_file(file.path()).unwrap(), EXPECTED_SCHEMA_VERSION);
         let mut conn = pool.get().unwrap();
         assert_eq!(&applied_versions(&mut conn).unwrap()[..8], before);
         for table in ["change_plans", "changes", "jobs", "resource_leases", "job_events"] {

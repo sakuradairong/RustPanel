@@ -70,6 +70,35 @@ const NGINX_PATHS: &[&str] = &[
     "/opt/openresty/nginx/sbin/nginx",
 ];
 
+/// Explicit managed discovery; never falls back to legacy filesystem access.
+pub async fn discover_managed(
+    user: AuthUser,
+    pool: web::Data<DBPool>,
+    jobs: Option<web::Data<crate::changes::Changes>>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, actix_web::Error> {
+    rbac::require_perm(&pool, &user, PERM_SITE_WRITE)?;
+    let jobs = jobs
+        .ok_or_else(|| crate::changes::Error::new(503, "managed Nginx requires socket runner"))?;
+    Ok(HttpResponse::Ok().json(jobs.discover_nginx(user.id, name.into_inner()).await?))
+}
+
+pub async fn adopt_managed(
+    user: AuthUser,
+    pool: web::Data<DBPool>,
+    jobs: Option<web::Data<crate::changes::Changes>>,
+    name: web::Path<String>,
+    input: web::Json<crate::changes::nginx::AdoptInput>,
+) -> Result<HttpResponse, actix_web::Error> {
+    rbac::require_perm(&pool, &user, PERM_SITE_WRITE)?;
+    let jobs = jobs
+        .ok_or_else(|| crate::changes::Error::new(503, "managed Nginx requires socket runner"))?;
+    Ok(HttpResponse::Ok().json(
+        jobs.adopt_nginx(user.id, name.into_inner(), input.into_inner())
+            .await?,
+    ))
+}
+
 async fn find_nginx() -> Option<String> {
     for path in NGINX_PATHS {
         if fs::metadata(path).await.is_ok() {

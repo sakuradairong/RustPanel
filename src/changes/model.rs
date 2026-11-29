@@ -146,6 +146,19 @@ impl Plan {
         )
     }
     pub fn action(&self) -> Result<Action, Error> {
+        if self.resource_kind == "nginx_site" {
+            let pre: super::nginx::Preconditions =
+                serde_json::from_str(&self.preconditions_json)
+                    .map_err(|_| Error::new(503, "invalid stored Nginx plan"))?;
+            if self.action_kind != "nginx_publish" || pre.observation_hash != self.expected_revision
+            {
+                return Err(Error::new(503, "inconsistent stored Nginx plan"));
+            }
+            return Ok(Action::NginxPublish {
+                site: self.resource_id.clone(),
+                spec: pre.spec,
+            });
+        }
         PreviewInput {
             resource_id: self.resource_id.clone(),
             action_kind: self.action_kind.clone(),

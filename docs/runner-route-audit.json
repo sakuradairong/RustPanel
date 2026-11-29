@@ -487,7 +487,7 @@
     "host_write": "yes",
     "runner_mode": "closed",
     "legacy_path": "direct config write/symlink/delete + test/reload",
-    "next_slice": "#4/RP-27 managed config adapter"
+    "next_slice": "Use managed discover/adopt + Changes; legacy remains closed"
   },
   {
     "method": "DELETE",
@@ -497,7 +497,7 @@
     "host_write": "yes",
     "runner_mode": "closed",
     "legacy_path": "direct config write/symlink/delete + test/reload",
-    "next_slice": "#4/RP-27 managed config adapter"
+    "next_slice": "Use managed discover/adopt + Changes; legacy remains closed"
   },
   {
     "method": "POST",
@@ -507,7 +507,7 @@
     "host_write": "yes",
     "runner_mode": "closed",
     "legacy_path": "direct config write/symlink/delete + test/reload",
-    "next_slice": "#4/RP-27 managed config adapter"
+    "next_slice": "Use managed discover/adopt + Changes; legacy remains closed"
   },
   {
     "method": "POST",
@@ -517,7 +517,7 @@
     "host_write": "yes",
     "runner_mode": "closed",
     "legacy_path": "direct config write/symlink/delete + test/reload",
-    "next_slice": "#4/RP-27 managed config adapter"
+    "next_slice": "Use managed discover/adopt + Changes; legacy remains closed"
   },
   {
     "method": "POST",
@@ -527,7 +527,7 @@
     "host_write": "yes",
     "runner_mode": "closed",
     "legacy_path": "direct config write/symlink/delete + test/reload",
-    "next_slice": "#4/RP-27 managed config adapter"
+    "next_slice": "Use managed discover/adopt + Changes; legacy remains closed"
   },
   {
     "method": "GET",
@@ -943,60 +943,80 @@
     "method": "POST",
     "path": "/api/v1/changes/preview",
     "handler": "changes::preview",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "no",
     "runner_mode": "socket",
-    "legacy_path": "RBAC -> read-only runner observe/validate -> expiring plan",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "legacy_path": "RBAC -> read-only runner observe/hash/policy -> expiring typed plan",
+    "next_slice": "RP-12/09/27; native VM acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/changes/apply",
     "handler": "changes::apply",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "yes (async job)",
     "runner_mode": "socket",
-    "legacy_path": "RBAC -> short intent/job/lease transaction -> 202 -> worker -> checked runner apply",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "legacy_path": "RBAC + baseline -> job/intent/lease -> 202 -> runner checked systemd or atomic Nginx transaction",
+    "next_slice": "RP-12/09/27; native VM acceptance"
   },
   {
     "method": "GET",
     "path": "/api/v1/changes/{id}",
     "handler": "changes::get_change",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> persisted change/plan/job",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "next_slice": "RP-12/09/27; native VM acceptance"
   },
   {
     "method": "GET",
     "path": "/api/v1/jobs/{id}",
     "handler": "changes::get_job",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> persisted state/result/events",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "next_slice": "RP-12/09/27; native VM acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/jobs/{id}/reconcile",
     "handler": "changes::reconcile",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "no",
     "runner_mode": "socket",
     "legacy_path": "RBAC -> reconciling -> runner inspect only -> durable evidence",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "next_slice": "RP-12/09/27; native VM acceptance"
   },
   {
     "method": "POST",
     "path": "/api/v1/jobs/{id}/cancel",
     "handler": "changes::cancel",
-    "permission": "service:write",
+    "permission": "service:write (systemd) / site:write (Nginx)",
     "host_write": "no",
     "runner_mode": "control",
     "legacy_path": "RBAC -> queued cancellation or running cancellation request",
-    "next_slice": "RP-12/09; VM systemd acceptance"
+    "next_slice": "RP-12/09/27; native VM acceptance"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/managed/{name}/discover",
+    "handler": "webserver::discover_managed",
+    "permission": "site:write",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "RBAC -> runner observe_nginx allowlist/hash/source; no journal or host write",
+    "next_slice": "RP-27; native Nginx VM acceptance"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/managed/{name}/adopt",
+    "handler": "webserver::adopt_managed",
+    "permission": "site:write",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "RBAC -> runner observe hash -> explicit baseline/version/audit transaction; no host write",
+    "next_slice": "RP-27; native Nginx VM acceptance"
   }
 ]

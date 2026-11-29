@@ -319,3 +319,37 @@ queued → cancelled
 宿主机完整分项：库 **77/77**；admin_transactions **7/7**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；file_bounds **4/4**；panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。相较基线新增 **19** 项（18 集成 + 1 迁移），原有 150 项全部保留。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **169/169** 项通过。）
 
 部署/后续限制：匹配 schema 9 的面板与支持 checked-systemd 扩展的 runner 配套升级，root 显式开放已接管 unit 的目标动作与 status 策略。没有系统级自动补偿、人工解锁接口、job 历史清理/归档、SSE/UI 或业务健康探针；active/inactive 是本竖切的 systemd 后置条件。旧兼容入口持有的未知租约需离线核验，不能从 Jobs API 虚构对应作业。Ubuntu 24.04 原生 systemd、跨 UID/GID 权限隔离、断电/磁盘满、cgroup 外部执行身份与浏览器/性能仍待独立验收。
+
+## 2026-11-29 CP0 PR 切片 #4：managed Nginx 原子流程（RP-27）
+
+继续在 `feat/cp0-slice3-changes-jobs-recovery` 的 169 项、schema 9 基线上实施。**代码与无害 fixture 集成验证已完成；真实 Nginx/systemd 的 Ubuntu 24.04 原生 VM 验收尚未完成。** 未执行 git push / git reset，未修改迁移 001–009；原有 169 项测试全部保留（本沙箱的既有 UID/GID 映射失败单独记录，不声称全绿）。
+
+### 实施范围
+
+- 新增 `010_managed_resources.sql`，期望 schema **9 → 10**。在迁移事务内按 FK 依赖顺序保存/重建计划与子表，扩展 Nginx 计划；保留既有计划、job、events、触发器、事件序号和 resource_leases 高水位。资源记录 owner/controller、revision、spec_hash/observed_hash、external_id、原配置/来源；配置版本保存显式 adopt 与成功 commit 的证据。新增外键开启、已有 unknown 作业/事件/租约的 9→10 升级测试，核对 001–009 checksum 不变、数据引用和触发器有效、篡改第十条历史拒启。旧 8→当前版本回归也保留。
+- `models/webserver/nginx.rs`：严格结构化 DNS/listen/root 或 proxy_pass/enabled 模型，拒绝未知字段（含任意 extra_config）、控制字符、指令注入、路径穿越、非法 URL。静态目录、可用端口、受管文件位置、主配置和可执行文件由 runner policy 独立限制；禁 symlink/硬链接配置，静态服务也生成 disable_symlinks。
+- `privileged/nginx.rs`：accept fsync → 同目录独占候选文件/fsync → 用候选替换受管 include 的临时主配置执行 nginx -t → 备份旧配置/fsync → 原子 rename + 目录 fsync → reload → loopback HTTP 指纹 probe → result fsync。没有 shell，没有面板可指定的 executable/argv/任意路径，没有本地 fallback。校验失败只清理本次创建的临时 inode；已有同名暂存文件和外部替换物不删除。每次子命令 5 秒、合计输出限额 4096 bytes，每个 probe 3 秒/响应 8192 bytes，整体纳入既有 60 秒请求与 120 秒租约边界。
+- reload/probe 失败自动恢复备份（或新建前的缺失状态），fsync + reload + 恢复 probe。旧受管配置验证旧指纹；原始被接管配置使用 root policy 的固定恢复探针。恢复全部确认才 `compensated`，明示**仅回滚配置，数据不自动回滚**；补偿失败/外部 drift 为 `needs_attention`，子进程退出未知/持久结果不可得为 `unknown`。保留租约、尚存暂存文件/备份；runner 阻止该 Nginx 实例其他站点的新写。最终证据的 after_hash 为实际安全观测到的磁盘 hash，无法观测时为 null，不用旧 hash 冒充当前状态。
+- `changes/nginx.rs` 及现有 Changes/Jobs：discover 只读返回当前配置/hash/source；显式 adopt 必须提交 observed_hash，只记录控制库基线/版本/审计，不写宿主。preview、apply、worker、runner accept 前及候选校验后/发布前检查基线；外部 drift 409、保留外部字节，要求 observe + explicit adopt。adopt 推进 revision 使旧计划失效，未确认作业阻止 adopt。新站点也通过 discover 缺失状态 + adopt 后创建。
+- `POST /changes/preview` 接受 nginx_publish + spec；apply 仍为 **202 + Location + job**，复用 get_change/get_job/reconcile/cancel。按资源区分 Nginx `site:write` 和 systemd `service:write`，查询/恢复/取消/幂等重放及 worker 均复核。确认成功后资源版本与 job 状态、审计、租约释放在同一短事务提交；DB 提交失败恢复只 inspect 原 operation，不重复发布/reload。补偿进入 compensating/compensated，原变更审计为 failure；取消仍沿用 queued 立即取消、运行中仅请求的语义。
+- [协议与部署说明](runner-protocol.md) 增加 API、完整 policy/include 契约、有限结构化语言、预算、兼容与恢复边界；新增 [Nginx policy 样例](../config/runner-policy-nginx.json.example)，不扩大原默认 status-only 权限。[路由 Markdown](runner-route-audit.md)/[JSON](runner-route-audit.json) 同步为 **102/102**：新增 discover/adopt；旧自由配置/reload/symlink enable/disable 入口在 runner 模式继续关闭。
+
+### 测试与证据
+
+新增 `tests/nginx_managed_flow.rs` **18/18 通过**。使用真实 Actix/RBAC、SQLite、RunnerServer Unix socket、真实 Journal、目录原子写及真正 TCP HTTP listener；只有 policy 所选 nginx executable 是临时目录内的无害 Python fixture，不操作系统 `/etc/nginx`。覆盖正常 preview 零宿主写/零 journal 增长 → 202 → validate/publish/reload/probe → commit、validate 失败旧文件逐字节不变、reload/probe 失败自动 compensated、恢复 reload/probe 失败 needs_attention、受管版本旧指纹恢复、drift 在 preview/apply/入队后/校验中/reload 中不覆盖、显式重新 adopt、丢失/畸形应答后 runner 重启 inspect 不重跑、runner unknown 不假称补偿、控制库配置版本提交失败后的只读恢复、幂等/冲突/持久 fencing、queued cancel、Viewer 全路由 403、仅 site:write 与权限撤销、自由字段/注入/路径/URL/runner 独立策略拒绝、目标/目录/root/main/executable symlink 拒绝、新站点/反代/停用、暂存文件碰撞保留恢复证据。
+
+环境：Rust/Cargo **1.88.0**，宿主机完整实测结果：
+
+| 命令/核对 | 退出码 | 本轮实际结果 |
+| --- | --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **188/188 全部通过，0 失败，0 忽略** |
+| `cargo clippy --locked --all-targets` | **0** | 既有 warnings 仍在；新增 Nginx/Changes/runner 扩展无新增诊断 |
+| `python3 scripts/check-runner-route-audit.py` | **0** | **102/102** 注册项与 Markdown/JSON 一致 |
+| `git diff --check` | **0** | 无新增空白错误 |
+| 001–009 与 `git show HEAD:<path>` 逐字节比较 | **0** | **9/9** 原字节不变 |
+
+宿主机完整分项：库 **78/78**；admin_transactions **7/7**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；file_bounds **4/4**；nginx_managed_flow **18/18**；panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。相较基线新增 **19** 项（18 集成 + 1 迁移），原有 169 项全部保留。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **188/188** 项通过。）
+
+开发红灯及修复：首个 discover 路由由 404 建立 RBAC 403 tracer；完整 Nginx flow 初始拒绝未知 policy 字段，接通后通过；开启 FK 的 schema 9 升级暴露直接替换父表导致 COMMIT 外键失败，改为按依赖顺序复制/重建后通过；受管版本回滚测试暴露只用通用恢复探针不够，改为旧指纹验证后通过；同名候选碰撞测试暴露清理可能删除既存恢复文件，改为只清理本次创建且 inode 仍匹配的文件后通过。这些开发失败不计入最终通过数。
+
+**证据边界**：该切片交付受管 Nginx 配置原子流程与可恢复控制数据，不包含任意配置编辑、TLS/ACME、数据回滚或自动 desired-state 持续覆盖。启用实例须由 root 审核专用 include、恢复探针、Nginx PID/log 路径、systemd ReadWritePaths/能力集及配置 0600 读取权限；原 status-only unit 不能直接视为 Nginx 可用部署。外部 root 修改者仍需遵守唯一控制者/维护互斥，检查 hash 不承诺与任意 root 写入之间的原子 CAS。真实 nginx reload、生效时序、跨 UID 隔离、断电/磁盘满、cgroup 与浏览器/性能仍需 Ubuntu 24.04 原生 VM 验收；不宣称 RP-27、CP0 已生产验证。
