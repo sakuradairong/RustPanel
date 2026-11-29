@@ -200,3 +200,35 @@ RP-01~RP-13 十一个 PR（#4~#14）按堆叠链逐个评审后合入 `dev`。�
 最新 PR #29、#30 的检查通过；失败的是 `dev` 推送运行 [38099427556](https://github.com/sakuradairong/RustPanel/actions/runs/38099427556)（`46b6281`）和 [38101025056](https://github.com/sakuradairong/RustPanel/actions/runs/38101025056)（`30ad06e`）。二者构建与供应链检查均成功，`bootstrap_csrf` 的两个测试失败：登录/登出 Cookie 路径读取被忽略的 `config/conf.yaml`，干净检出中缺少此文件，首次初始化 panic 后另一个测试报 `Once panicked`。本地已有配置掩盖了依赖，文档提交只再次触发同一失败。
 
 在临时空目录运行同一测试程序，无配置时复现退出 101；复制已提交的配置样例后，5 项 Cookie/CSRF 测试全部通过。CI 新增 `Prepare test configuration`，在测试前从 `config/conf.yaml.example`、`config/log4rs.yaml.example` 生成运行配置，不引入部署凭据。按该 workflow 步骤在全新临时目录准备配置，再执行 `cargo test --locked --offline --no-run` 生成的所有测试程序，**117 项测试通过**。整套最终在沙箱外验证，因为沙箱不支持所有者回归所需的 UID/GID；首次沙箱内该项失败不作为通过证据。
+
+## 2026-11-29 CP0 PR 切片 #1：runner protocol + journal/inspect（RP-07/09）
+
+范围按 v0.3 的 C/D/F/H/J 契约实施：同 crate 新增独立 Linux binary `rp-runner`，没有 workspace 重排。保留旧面板 `execute_audited` 调用、认证/RBAC/文件边界/审计/SSE 门禁及全部既有测试；控制库 schema 仍为 **8**，迁移 001–008、Cargo.lock 和原有 CI workflow 均未修改。面板切换 socket、降权部署与 Docker socket deny 留给切片 #2，RP-07/09 的此子集不代表完整 CP0 已完成。
+
+实现与配置详见 [Runner V1 协议说明](runner-protocol.md) 和 [最小 policy 样例](../config/runner-policy.json.example)。新增边界：
+
+- `protocol`：V1 `supported_versions` 显式握手；未知版本/字段拒绝；长度前缀帧（请求 16 KiB、响应 397312 bytes）、动作 deadline ≤60 秒、combined output ≤64 KiB、frame I/O ≤2 秒。`HostOperations` 提供 validate/apply/inspect；客户端不自动重试 apply。
+- `policy` / `secure_fs`：先从 `SO_PEERCRED` 获取 UID 并授权，不接受 actor 自报；独立动作/resource/unit 白名单；绝对 executable、逐组件禁 symlink、固定 inode FD 执行、固定 argv、清洗环境。自由参数 `iptables.append` 暂拒绝。socket `0660`，支持安装 GID 与 UID allowlist；policy 与 journal 路径必须由 server 控制，不可由 panel 写入。
+- `journal`：独立 `0700` 目录 + `0600` 文件，独占 flock、版本/长度/SHA-256 帧校验；accept（含 hash、真实 peer UID、resource generation）**fsync 后才 spawn**，结果 **fsync 后才应答**；accept 失败/容量不足无动作副作用。容量默认 8 MiB、硬上限 256 MiB，执行前预留结果空间；写失败后停止新写入。
+- 幂等与恢复：同 ID/hash 返回已有结果且不重跑；异 hash 为 conflict（409 语义）；inspect 只查索引。重放恢复 generation 高水位，拒绝 stale generation；未终结/unknown 操作阻塞该 resource 的新动作，不以 PID 或更大 generation 推断旧动作已停止。结果持久化失败明确 unknown；不声称回滚。截断/损坏 journal 拒启，要求保全证据并人工恢复，不自动删除历史。
+- binary：可注入 socket/policy/journal 路径、容量和允许 UID；SIGTERM/SIGINT 排空当前操作并清理 socket；重启先取得 journal 锁，再恢复自身失效 socket。并发 fork 测试暴露的短暂 FD 继承通过显式 flock unlock 修复。
+
+本轮实测环境为 Rust/Cargo **1.88.0**、Linux 受限沙箱。按 CI 规则仅在缺失时从两个 `.example` 复制运行配置，未提交本地 conf/log4rs 配置。离线依赖足够，无须联网回退。
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **138/138 全部通过，0 失败，0 ignored**（退出 0） |
+| 库单测 | 76/76 通过（本切片新增 2 项：双向帧限额、hash 绑定） |
+| 新 `runner_protocol` 集成测试 | **19/19 通过** |
+| 既有 admin_transactions / bootstrap_csrf | 7/7、5/5 通过 |
+| 既有 file_bounds | 4/4 通过（宿主机下 `atomic_write_preserves_existing_mode_and_owner` 通过） |
+| 既有 privileged_runner / rbac | 2/2、6/6 通过 |
+| 既有 security / sse_tickets / startup | 15/15、2/2、2/2 通过 |
+| `cargo clippy --locked --all-targets` | 退出 0；存在原有 warnings，新 runner 源码/测试无诊断 |
+| rustfmt（仅本切片文件）/ `git diff --check` | 通过 |
+
+19 项新集成测试覆盖：协议握手与请求版本不匹配；未知 actor 字段；真实 SO_PEERCRED UID 拒绝；请求帧/输出预算/deadline 上限；慢握手；独立策略校验和 hash 篡改拒绝；绝对路径、symlink、policy group-write 拒绝；accept 不可写及容量不足无动作；lost ack 后 inspect、同 ID/hash 重用、异 hash 冲突；重启重放及 stale generation；结果持久化失败 unknown 和同资源阻塞；合计输出超限/超时；环境清洗/固定 argv；journal 独占锁/截断损坏；binary SIGTERM 排空与 SIGKILL 重启；最大 JSON 转义输出与重放。另用子进程 `RLIMIT_FSIZE` + 忽略 SIGXFSZ 注入**真实 EFBIG**：accept partial-write 时无副作用，final partial-write 时已发生的副作用仅执行一次并返回 unknown，不依赖生产测试开关。
+
+（注：此前 Codex 在受限沙箱内初次运行曾因 `/proc/self/uid_map` 映射限制导致既有的 `atomic_write_preserves_existing_mode_and_owner` 报 `EINVAL`，未放宽测试；随后在宿主机完整重跑 `cargo test --locked --offline`，全部 138/138 项通过。）
+
+**尚未进行的验收**：Ubuntu 24.04 原生 VM 的 root:rustpanel 跨 UID/GID 通信和越权拒绝、systemd hardening、panel 非 root/Docker socket deny、真实宿主命令/业务健康、断电/真实磁盘满与 cgroup 子进程核对、人工 reconcile/unblock、journal 留存/压缩、浏览器与性能基线。测试中的 UID 拒绝使用真实 socket peer credentials 配合不包含当前 UID 的允许集；不冒充已完成跨 UID VM 测试。初始 DoD 的协议版本化、lost ack 后只读 inspect 不重跑及 journal 重放已有本轮测试证据，生产权限隔离仍待后续切片。

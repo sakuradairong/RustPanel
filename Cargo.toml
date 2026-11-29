@@ -29,6 +29,10 @@ path = "src/bin/panel.rs"
 name = "rp"
 path = "src/bin/rp.rs"
 
+[[bin]]
+name = "rp-runner"
+path = "src/bin/rp-runner.rs"
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
 tokio = { version = "1", features = ["full"] }

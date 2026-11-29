@@ -1,0 +1,8 @@
+{
+  "allowed_uids": [1000],
+  "executables": {
+    "systemctl.status": "/usr/bin/systemctl"
+  },
+  "resources": ["service:nginx.service"],
+  "known_units": ["nginx.service"]
+}
