@@ -57,6 +57,9 @@ async fn main() -> std::io::Result<()> {
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
     // Reserve the actual socket before creating any bootstrap account.
     let listener = std::net::TcpListener::bind((CONF.app.host.as_str(), CONF.app.port))?;
+    let maintenance = std::sync::Arc::new(rust_panel::maintenance::MaintenanceLock::shared(
+        std::path::Path::new(&CONF.database.path),
+    )?);
     init();
     let pool: DBPool = r2d2::Pool::builder()
         .max_size(CONF.database.max_pool)
@@ -83,7 +86,7 @@ async fn main() -> std::io::Result<()> {
     }
 
     // Audit outbox delivery + retention purges run until RP-12 provides jobs.
-    tokio::spawn(rust_panel::service::maintenance::run_forever(pool.clone()));
+    tokio::spawn(rust_panel::service::maintenance::run_forever(pool.clone(), maintenance.clone()));
 
     let cookie_secure =
         rust_panel::service::bind_policy::cookie_secure_recommended(&CONF.app.host);

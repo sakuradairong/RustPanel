@@ -103,6 +103,34 @@ pub fn verify_backup_file(path: &Path) -> Result<i64, MigrationError> {
     migrations::verify_database_file(path)
 }
 
+/// Offline/hot backup entry without a panel pool. The caller owns a private staging
+/// directory and has pinned/validated the source path. A read-only SQLite connection
+/// includes committed WAL data; VACUUM INTO creates a self-contained snapshot.
+#[cfg(target_os = "linux")]
+pub(crate) fn backup_database_file(source: &Path, destination: &Path) -> Result<(), MigrationError> {
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        use rusqlite::{Connection, OpenFlags};
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let output = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(destination)?;
+        output.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // NOFOLLOW is propagated by SQLite to the VACUUM destination as well.
+        // Resolve only our already-created file inside the caller's private stage.
+        let destination = destination.canonicalize()?;
+        let conn = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute("VACUUM INTO ?1", [destination.to_str().ok_or("non-UTF8 destination")?])?;
+        drop(conn);
+        // Never publish WAL sidecars. The backup is independent of its source.
+        let snapshot = Connection::open(&destination)?;
+        snapshot.pragma_update(None, "journal_mode", "DELETE")?;
+        drop(snapshot);
+        verify_backup_file(&destination)?;
+        output.sync_all()?;
+        Ok(())
+    })();
+    result.map_err(|e| MigrationError::new(format!("SQLite snapshot failed: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

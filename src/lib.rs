@@ -23,4 +23,11 @@ pub mod secrets;
 pub mod test;
 
 #[cfg(target_os = "linux")]
+mod local_fs;
+#[cfg(target_os = "linux")]
+pub mod maintenance;
+#[cfg(target_os = "linux")]
+pub mod backup;
+
+#[cfg(target_os = "linux")]
 pub mod changes;

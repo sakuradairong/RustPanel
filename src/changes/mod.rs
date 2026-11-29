@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 pub struct Changes {
     pool: DBPool,
     runner: RunnerClient,
+    // Includes every clone and worker: no submission or host await can outlive this lock.
+    _maintenance: std::sync::Arc<crate::maintenance::MaintenanceLock>,
 }
 impl Changes {
     pub fn new(pool: DBPool, runner: RunnerClient) -> Result<Self, Error> {
@@ -27,9 +29,16 @@ impl Changes {
         let mut conn = pool
             .get()
             .map_err(|_| Error::new(503, "control pool unavailable"))?;
+        #[derive(diesel::QueryableByName)]
+        struct DatabasePath { #[diesel(sql_type = Text)] file: String }
+        let path: DatabasePath = sql_query("SELECT file FROM pragma_database_list WHERE name='main'")
+            .get_result(&mut conn)?;
+        if path.file.is_empty() { return Err(Error::new(503, "Changes requires an on-disk control database")); }
+        let maintenance = crate::maintenance::MaintenanceLock::shared(std::path::Path::new(&path.file))
+            .map_err(|e| Error::new(503, e.to_string()))?;
         sql_query("INSERT OR IGNORE INTO resource_leases(resource_key,generation,holder_job_id,lease_expires_at) VALUES('host:mutating',1,NULL,0)").execute(&mut conn)?;
         drop(conn);
-        Ok(Self { pool, runner })
+        Ok(Self { pool, runner, _maintenance: std::sync::Arc::new(maintenance) })
     }
     pub fn from_env(pool: DBPool) -> Result<Option<Self>, Error> {
         use crate::privileged::dispatch::ExecutionMode;
@@ -48,7 +57,9 @@ impl Changes {
         f: impl FnOnce(&mut SqliteConnection) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let pool = self.pool.clone();
+        let maintenance = self._maintenance.clone();
         tokio::task::spawn_blocking(move || {
+            let _maintenance = maintenance;
             let mut conn = pool
                 .get()
                 .map_err(|_| Error::new(503, "control pool unavailable"))?;

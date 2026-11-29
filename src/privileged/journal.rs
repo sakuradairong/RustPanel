@@ -21,6 +21,38 @@ use std::{
 
 pub const DEFAULT_JOURNAL_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_JOURNAL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Retains the runner's exclusive directory lock throughout an offline restore.
+/// Replay is read-only: absence, corruption, a running runner, or unresolved effects
+/// cannot be turned into an empty/healthy journal by maintenance.
+pub struct RestoreJournalGuard {
+    _journal: Journal,
+}
+pub fn verify_for_restore(directory: &Path) -> Result<RestoreJournalGuard, ProtocolError> {
+    let directory = crate::local_fs::Directory::open(directory).map_err(unavailable)?;
+    let meta = directory.file.metadata().map_err(unavailable)?;
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o7777 != 0o700 {
+        return Err(unavailable("runner journal must be owned by maintenance user with mode 0700"));
+    }
+    if unsafe { libc::flock(directory.file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(unavailable("runner journal locked; stop runner before restore"));
+    }
+    let file = directory.regular(std::ffi::OsStr::new("operations.log")).map_err(unavailable)?;
+    let meta = file.metadata().map_err(unavailable)?;
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o7777 != 0o600 || meta.len() > MAX_JOURNAL_BYTES {
+        return Err(unavailable("unsafe runner journal file"));
+    }
+    let mut journal = Journal {
+        path: directory.path.join("operations.log"),
+        _directory: directory.file, file, length: meta.len(), capacity: MAX_JOURNAL_BYTES,
+        poisoned: false, results: BTreeMap::new(), generations: BTreeMap::new(),
+    };
+    journal.replay()?;
+    if journal.results.values().any(|r| matches!(r.state, OperationState::Unknown | OperationState::NeedsAttention)) {
+        return Err(unavailable("runner journal contains unknown/needs_attention operations; manual verification required before restore"));
+    }
+    Ok(RestoreJournalGuard { _journal: journal })
+}
 fn unavailable(e: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::new(ErrorCode::JournalUnavailable, e.to_string())
 }

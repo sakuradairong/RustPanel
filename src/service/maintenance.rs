@@ -52,14 +52,18 @@ fn housekeeping(pool: &DBPool) {
 }
 
 /// Never returns; run inside `tokio::spawn` from the panel startup.
-pub async fn run_forever(pool: DBPool) {
+pub async fn run_forever(pool: DBPool, maintenance: std::sync::Arc<crate::maintenance::MaintenanceLock>) {
     let mut outbox_tick = tokio::time::interval(OUTBOX_INTERVAL);
     let mut housekeeping_tick = tokio::time::interval(HOUSEKEEPING_INTERVAL);
     loop {
         tokio::select! {
             _ = outbox_tick.tick() => {
                 let delivery_pool = pool.clone();
-                match tokio::task::spawn_blocking(move || audit::deliver_pending_outbox(&delivery_pool, 100)).await {
+                let guard = maintenance.clone();
+                match tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    audit::deliver_pending_outbox(&delivery_pool, 100)
+                }).await {
                     Ok(Ok(count)) if count > 0 => {
                         log_info!(target: "maintenance", "delivered {count} audit outbox rows")
                     }
@@ -70,7 +74,11 @@ pub async fn run_forever(pool: DBPool) {
             }
             _ = housekeeping_tick.tick() => {
                 let pool = pool.clone();
-                let _ = tokio::task::spawn_blocking(move || housekeeping(&pool)).await;
+                let guard = maintenance.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    housekeeping(&pool)
+                }).await;
             }
         }
     }

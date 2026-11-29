@@ -21,6 +21,11 @@ pub struct MasterKey {
 }
 
 impl MasterKey {
+    /// Explicit offline recovery input; never consults process environment.
+    pub fn from_file(path: &Path, key_id: impl Into<String>) -> Result<Self, String> {
+        Ok(Self::from_bytes(decode_key_material(&read_key_file(path)?)?, key_id))
+    }
+
     pub fn from_bytes(bytes: [u8; MASTER_KEY_BYTES], key_id: impl Into<String>) -> Self {
         Self {
             bytes,

@@ -353,3 +353,36 @@ queued → cancelled
 开发红灯及修复：首个 discover 路由由 404 建立 RBAC 403 tracer；完整 Nginx flow 初始拒绝未知 policy 字段，接通后通过；开启 FK 的 schema 9 升级暴露直接替换父表导致 COMMIT 外键失败，改为按依赖顺序复制/重建后通过；受管版本回滚测试暴露只用通用恢复探针不够，改为旧指纹验证后通过；同名候选碰撞测试暴露清理可能删除既存恢复文件，改为只清理本次创建且 inode 仍匹配的文件后通过。这些开发失败不计入最终通过数。
 
 **证据边界**：该切片交付受管 Nginx 配置原子流程与可恢复控制数据，不包含任意配置编辑、TLS/ACME、数据回滚或自动 desired-state 持续覆盖。启用实例须由 root 审核专用 include、恢复探针、Nginx PID/log 路径、systemd ReadWritePaths/能力集及配置 0600 读取权限；原 status-only unit 不能直接视为 Nginx 可用部署。外部 root 修改者仍需遵守唯一控制者/维护互斥，检查 hash 不承诺与任意 root 写入之间的原子 CAS。真实 nginx reload、生效时序、跨 UID 隔离、断电/磁盘满、cgroup 与浏览器/性能仍需 Ubuntu 24.04 原生 VM 验收；不宣称 RP-27、CP0 已生产验证。
+
+## 2026-11-29 CP0 PR 切片 #5：本地 manifest 备份 + 离线 CLI 恢复（RP-15/29/43 子集）
+
+状态：**代码已实现；宿主机完整验证 215/215 全部通过（含新增离线端到端 27/27）；尚未进行原生 VM 生产验证。** 基于 `feat/cp0-slice4-managed-nginx-atomic` / `9f69fdf813d828105f20f379bf20cc81de3b7af4`（前轮宿主机 188/188、schema 10）。本轮保持 schema 10，无 migration 011、无新依赖；001–010 与 HEAD 原字节一致。操作说明、格式/一致性、runner 路径与恢复限制见 [本地备份与离线恢复](backup-restore.md)。
+
+交付范围：
+
+- `src/backup/{mod,manifest,restore}.rs`：SQLite `VACUUM INTO` 热备（含已提交 WAL）、可选受管 `.conf` 文件快照；严格 version 1 manifest 记录随机 backup_id、导出区间/创建时间、panel/SQLite/schema 版本、资源来源及逐文件大小/SHA-256、key_id 引用、一致性声明与恢复前置条件。普通包不读取/导出 KEK，只保存密文及引用。文件/目录限制、symlink/hardlink/非普通文件拒绝、0700/0600、同文件系统暂存/fsync/NOREPLACE 发布；导出/校验全部成功才登记最终 manifest。
+- `rp status`、`rp backup create/check/restore-drill`、`rp restore` 为真实独立本地 CLI，替换原 `rp.rs` 的占位输出。不初始化面板 HTTP、认证/会话密钥、bootstrap 或迁移。成功/失败均有 JSON 与明确退出码；`status --db` 不读取面板配置。`check` 校验清单、hash、SQLite integrity/FK、完整迁移历史及密钥引用；`--expected-schema` 不提供绕过版本约束的通道。
+- `src/maintenance.rs` 与 `src/local_fs.rs`：控制库旁固定 `maintenance.lock` flock；面板 bootstrap 前、Changes 引擎/clone/worker、审计后台及 blocking 任务持共享 guard，热备共享、恢复独占。锁不删除、不用文件存在与否推断持锁。路径组件以 dirfd + NOFOLLOW 打开，发布使用 `renameat2`。
+- `privileged::journal::verify_for_restore`：对既有 root journal 取同一目录独占锁并只读 replay，直至恢复结束；runner 尚在线、unknown/NeedsAttention、损坏/截断/缺失 journal 一律拒绝，不创建空证据、不清除 fencing、不重新执行动作。
+- `MasterKey::from_file` 复用原受限 KEK loader；演练和正式恢复均逐条实际 unwrap/解密验证 secrets，缺 key、错 key、损坏第二条 secret、引用缺失/伪造均拒绝。只接受显式 key 文件，不从进程环境兜底，不写 plaintext。多 KEK 恢复点需先完成匹配密钥的 rewrap；本接口一次只接收一个 KEK 文件。
+- 隔离演练只发布新目录，拒绝源/生产/备份目录重叠，不启动任何服务或 worker，输出 manifest、配置、控制库及恢复报告（校验、恢复点、RTO、未解决 jobs 告警、生产未触碰声明）。正式恢复要求 local root、精确 schema、可恢复的 jobs/intents/leases 状态；先原子保全原目标 main/WAL/SHM/journal 原始字节，再必要的 checkpoint、原子交换、事后校验和目录 fsync。损坏的无 sidecar 原库可保全再替换；不存在的目标也支持创建。正式恢复只替换控制库，配置经演练取出并人工核验后另行受管发布。
+- **没有新增或调整 HTTP 路由**，原路由审计 Markdown/JSON 不需变更；认证/RBAC/文件边界/runner/Changes/Nginx 既有测试未删除、修改或放宽。
+
+验证证据（宿主机完整实测）：
+
+| 命令/核对 | 退出码 | 结果 |
+| --- | --- | --- |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **215/215 全部通过，0 失败，0 忽略** |
+| `cargo test --locked --offline --test backup_restore_cli` | 0 | **27/27**，真实调用编译后的 rp/panel 与领域接口 |
+| `cargo clippy --locked --all-targets` | 0 | 既有 warnings 保留；新增 backup/CLI/维护锁/恢复测试无诊断 |
+| `python3 scripts/check-runner-route-audit.py` | 0 | **102/102** 注册项匹配 |
+| `git diff --check` | 0 | 无新增空白错误 |
+| 001–010 与 `git show HEAD:<path>` 逐字节比较 | 0 | **10/10** 未变；EXPECTED_SCHEMA_VERSION 仍为 10 |
+
+宿主机完整分项：lib **78/78**；admin_transactions **7/7**；新增 backup_restore_cli **27/27**；bootstrap_csrf **5/5**；changes_jobs_recovery **18/18**；file_bounds **4/4**；nginx_managed_flow **18/18**；panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽测试；随后在宿主机完整重跑全部 **215/215** 项通过。）
+
+新增测试包含：全部文件 hash/权限及无明文 KEK；热备仅包含 committed WAL；SQLite 篡改/截断/重算 hash 后无效结构；配置篡改、缺文件、坏 manifest/未知字段/重复键/路径穿越/错 schema；缺/错/正确 KEK 与第二条 secret 损坏；maintenance 与 runner flock、真实 journal accept 未 complete、损坏/缺失 journal；面板 bootstrap 前拒启、Changes clone 持锁；源/目标/输出祖先 symlink 和 hardlink；隔离目录已有文件不被坏包改动、源/生产树逐字节未变；未终结 jobs 状态及正式恢复拒绝；无需面板在线的原库保全/恢复、缺失目标创建，以及由独立 Python SQLite 进程异常退出留下的真实 WAL 的保全与替换。
+
+开发过程中，首轮测试编译发现测试直接引用了 crate-private digest，改为测试侧独立计算 SHA-256；端到端红灯暴露 SQLite NOFOLLOW 会同时拒绝源及 VACUUM 目标的 `/proc/self/fd` 内部别名，修复为源路径由 SQLite 自身检查、仅解析私有暂存文件的内部别名后测试通过；最终 clippy 清除了新增的 unit-expression/type-complexity 诊断。这些开发红灯不计入最终通过数。
+
+**证据边界**：本切片完成本地控制库/受管配置快照、独立校验及离线恢复子集，不等于完整 RP-15/29/43 或 CP0 已生产验证。配置声明未静默、跨资源不原子；SHA-256 不是来源签名；本轮没有 HTTP+PG 业务恢复、S3/restic、密钥托管、生产 Nginx reload、跨 UID 权限验收、断电/磁盘满及真实业务 RTO 报告。坏包/错 schema/错 KEK/锁或 journal 拒绝在目标写入前发生；checkpoint/发布后的 I/O 故障仍需按保留的原目标证据处理，不能宣称所有故障都没有副作用。
