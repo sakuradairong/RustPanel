@@ -232,3 +232,45 @@ RP-01~RP-13 十一个 PR（#4~#14）按堆叠链逐个评审后合入 `dev`。�
 （注：此前 Codex 在受限沙箱内初次运行曾因 `/proc/self/uid_map` 映射限制导致既有的 `atomic_write_preserves_existing_mode_and_owner` 报 `EINVAL`，未放宽测试；随后在宿主机完整重跑 `cargo test --locked --offline`，全部 138/138 项通过。）
 
 **尚未进行的验收**：Ubuntu 24.04 原生 VM 的 root:rustpanel 跨 UID/GID 通信和越权拒绝、systemd hardening、panel 非 root/Docker socket deny、真实宿主命令/业务健康、断电/真实磁盘满与 cgroup 子进程核对、人工 reconcile/unblock、journal 留存/压缩、浏览器与性能基线。测试中的 UID 拒绝使用真实 socket peer credentials 配合不包含当前 UID 的允许集；不冒充已完成跨 UID VM 测试。初始 DoD 的协议版本化、lost ack 后只读 inspect 不重跑及 journal 重放已有本轮测试证据，生产权限隔离仍待后续切片。
+
+## 2026-11-29 CP0 PR 切片 #2：非 root 面板接入 socket runner、路由审计与关写（RP-07）
+
+在 `feat/cp0-slice1-runner-protocol-journal` 上继续实现 v0.3 C/D/H/J 的切片 #2 代码范围。**代码与沙箱集成验证已完成；J 节要求的 Ubuntu 24.04 VM deny/权限部署验收尚未完成，不将 RP-07 或 CP0 标为生产已验证。** 历史迁移 001–008、schema **8**、Cargo.lock 与原有 CI workflow 均未修改；未 push、未 reset。测试运行配置仅在缺失时从 `.example` 复制，保持 gitignored、不提交。
+
+新增文件：
+
+- `src/privileged/dispatch.rs`：统一 Local/Socket 执行模式、强制模式配置校验、非 root/Docker 权限启动检查、未迁移入口关写、lost ack 后只读 inspect 与结果关联检查。
+- `tests/panel_runner_integration.rs`：12 项真实 Actix 服务 + Unix socket + RunnerServer/policy/journal 集成测试，其中包含独立 `rp-runner` binary 运行/重启，不操作真实 systemd、防火墙、Docker 或安装器。
+- `docs/runner-route-audit.md`、`docs/runner-route-audit.json`：全部 method/path/handler 的权限、宿主写、副作用、执行路径和待迁切片清单；`scripts/check-runner-route-audit.py` 核对注册与两份清单。
+- `deploy/rustpanel.service.example`、`deploy/rp-runner.service.example`：候选 systemd unit，包含 User/Group、NoNewPrivileges、ProtectSystem、ReadWritePaths、capabilities 和 socket 0660/父目录所有权说明；明确待 VM 验收。
+
+修改文件：
+
+- `src/privileged/{mod,action,protocol,runner,audited}.rs` 与 `src/audit/store.rs`：所有面板 execute 入口统一分发；共享资源名；保留 V1 wire/hash 契约；审计 generation/hash 与 journal 关联；新增 `Outcome::Unknown` 使用现有字段；PolicyDenied/Unauthorized=403，Conflict/StaleGeneration/ResourceBlocked=409，Unknown=502，JournalUnavailable/Transport=503。runner Unknown 或通信结果未确认都不能返回成功；不自动重发 apply。audit 完成失败返回非成功，保留 pending intent 待现有维护对账。
+- `src/api/v1/{firewall,service}.rs`：使用统一错误映射；firewall/status 在 runner 模式不再把通信/策略错误吞成 200。execute 与 execute_audited 都走配置的 socket，失败不回退进程内执行。
+- `src/api/v1/{docker,file,installer,process,webserver,sites,ssl}.rs`：已有认证/RBAC 后、任何宿主 I/O/阻塞任务之前关写。Docker 读写全部关闭；file.save、installer install/uninstall、process kill、三个 Web server 写/配置测试、SSL 证书生命周期/自动安装查询全部关闭。默认 Local 模式保留既有行为。
+- `src/models/docker/mod.rs`：连接工厂再加一道关写/访问护栏；`src/bin/panel.rs`：bootstrap/监听前校验 runner 配置、非 root 和 Docker 隔离；`src/service/init.rs`：runner 模式不再为旧源码安装器创建 `./server` 目录。
+- `docs/runner-protocol.md`、本进度文档：补齐环境变量、HTTP/审计状态、部署步骤、兼容边界和未验收项。
+
+路由审计结果：**94/94** 注册项完整匹配；**10** 项进入 socket（其中自由参数 `iptables.append` 固定由 runner policy 拒绝 403）、**59** 项旧入口在 runner 模式关闭、**16** 项仅只读、**9** 项仅控制库操作。59 个关闭入口含 45 个明确宿主写和 14 个 Docker 读取/潜在写副作用的查询；全部通过 HTTP 逐项验证配置 socket 时为 501、REQUIRED=1 无 socket 时为 503。特别发现 SSL GET 查询会隐式安装 certbot、申请锁/日志，nginx/apache/caddy 状态会执行配置测试，因此没有将它们错误归为纯读。尚无新 `service:read` 权限，service status 仍沿用 service:write；旧认证读取门禁如实记录，未虚构资源授权。
+
+配置契约：`RP_RUNNER_SOCKET` 存在即选 socket，即使 `RP_RUNNER_REQUIRED=0`；REQUIRED=1/true 无绝对 socket 或其他错误配置拒绝执行/拒启。UID 默认 0；generation 默认 1，是显式安装 epoch，**不是已实现的 Jobs 租约分配**。面板启动要求 EUID 非 0，拒绝 docker 主/附加组或常见/DOCKER_HOST Unix socket 的直接写权限；仅做权限检查、不连接 daemon、不依赖 Docker 已安装。完整 ACL/rootless/远程端点约束与系统隔离仍需部署验收。
+
+12 项集成验证涵盖：管理员服务动作与审计/journal ID、hash、resource、generation 一致；独立 binary 防火墙动作与重启重放；execute 读取与 execute_audited 写入都经 socket；Viewer 在 RBAC 层拒绝且 journal 不增长；未知 unit/非法 port 语义/自由规则由 runner 独立 policy 拒绝；结果持久化失败为 HTTP 502、intent/event unknown、后续同资源 409；stale generation 409 与真实 SO_PEERCRED peer 拒绝 403；不可连接 socket 即使 PATH 中有可成功的假本地命令也不回退；audit intent/journal 不可写均拒绝动作；真实 socket 代理丢失 apply 应答后仅 inspect，副作用恰有一条；59 个遗留入口两种配置逐项拒绝；缺 socket 的已迁移路由拒绝；错误配置在创建控制库/首启凭据前拒启。
+
+本轮环境：Rust/Cargo **1.88.0**，宿主机完整实测结果：
+
+| 命令 | 退出码 | 通过/失败/忽略 |
+| --- | --- | --- |
+| `cargo test --locked --offline --test panel_runner_integration` | **0** | **12 / 0 / 0** |
+| `cargo test --locked --offline`（宿主机完整运行） | **0** | **150 / 0 / 0**（全部 150 项通过） |
+| `cargo clippy --locked --all-targets` | **0** | 不执行测试；仍有既有 warnings；dispatch/runner/audited 与新增集成测试无诊断 |
+| `python3 scripts/check-runner-route-audit.py` | **0** | **94/94** 注册项与 Markdown/JSON 分类一致 |
+| `rustfmt --edition 2021 --config skip_children=true --check src/privileged/dispatch.rs src/privileged/runner.rs src/privileged/action.rs src/privileged/audited.rs src/privileged/protocol.rs tests/panel_runner_integration.rs` | **0** | 指定文件格式通过 |
+| `git diff --check` | **0** | 无新增空白错误 |
+
+宿主机完整分项：库 **76/76**；admin_transactions **7/7**；bootstrap_csrf **5/5**；file_bounds **4/4**；新 panel_runner_integration **12/12**；privileged_runner **2/2**；rbac **6/6**；runner_protocol **19/19**；security **15/15**；sse_tickets **2/2**；startup **2/2**；binary/doc targets 无测试。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致既有的 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `EINVAL`，未放宽测试；随后在宿主机完整重跑全部 **150/150** 项通过。）
+
+开发过程中的有意红灯记录：服务 tracer 测试在接入前 **0/1、退出 101**（旧路径 HTTP 500；初始测试数据日期格式曾先导致认证 503，修正数据后复现执行路径缺口）；unknown 响应测试在错误映射修复前 **0/1、退出 101**（500≠502）；process kill 关写测试在护栏前 **0/1、退出 101**（200≠503，仅操作测试自己创建的 sleep 子进程）。增量集成套件先后 **1/1、2/2、3/3、5/5** 退出 0；扩展清单初次为 **10/11、退出 101**（把已走 socket 的 append 错归为 legacy closed，修正清单并保留 policy 拒绝测试），单独 `required_or_socket_mode_closes` 重跑 **1/1、退出 0**，最终 **12/12、退出 0**。一次实现编译因 JSON Value 的 `&String` 转换失败退出 101（未运行测试），已修正为 `&str`；不把开发红灯/编译失败算作最终通过证据。
+
+**仍待验收/后续切片**：Ubuntu 24.04 原生 VM 的跨 UID/GID socket 与 Docker deny、root policy/journal 不可写、systemd hardening、真实服务/防火墙动作与 watchdog、业务健康、断电/真实磁盘满和 cgroup 外部进程核对、人工 reconcile/unblock、浏览器与性能基线。systemd 模板仅做源码检查，未冒充已运行 systemd unit；#3 继续 Jobs/lease/recovery，#4 管理 Nginx 原子发布，#6 Docker/Compose/PG 与 secret_ref。没有把 Local 兼容执行或候选模板当作完整非 root 生产部署证据。

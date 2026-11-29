@@ -27,7 +27,7 @@ pub fn init_app() {
 
     // 2. Create server directory for installed software
     let server_dir = Path::new("./server");
-    if !server_dir.exists() {
+    if matches!(crate::privileged::dispatch::ExecutionMode::from_env(), Ok(crate::privileged::dispatch::ExecutionMode::Local)) && !server_dir.exists() {
         fs::create_dir_all(server_dir).expect("Failed to create server directory");
         log_info!("Created server directory: ./server");
     }

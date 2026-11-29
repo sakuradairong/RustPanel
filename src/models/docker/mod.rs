@@ -39,6 +39,7 @@ impl DockerError {
 }
 
 pub fn docker() -> Result<Docker, Box<dyn Error + Send + Sync>> {
+    crate::privileged::dispatch::guard_legacy("docker.direct")?;
     Docker::connect_with_socket_defaults()
         .map_err(|e| Box::new(DockerError::new(e.to_string())) as Box<dyn Error + Send + Sync>)
 }

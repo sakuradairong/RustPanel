@@ -14,6 +14,21 @@ pub enum AuditedError {
 }
 
 impl AuditedError {
+    pub fn error_response(&self) -> actix_web::HttpResponse {
+        use actix_web::ResponseError;
+        match self {
+            Self::Runner(err) => err.error_response(),
+            Self::Audit(err) => {
+                let code = if matches!(err, audit::AuditError::Rejected(_)) {
+                    403
+                } else {
+                    503
+                };
+                actix_web::HttpResponse::build(actix_web::http::StatusCode::from_u16(code).unwrap())
+                    .json(serde_json::json!({"success": false, "code": code, "message": err.message()}))
+            }
+        }
+    }
     pub fn message(&self) -> String {
         match self {
             Self::Audit(e) => e.message().to_string(),
@@ -50,14 +65,7 @@ fn action_params(action: &Action) -> Value {
 }
 
 fn resource_for(action: &Action) -> Option<String> {
-    match action {
-        Action::IptablesList
-        | Action::UfwStatus
-        | Action::IptablesAppend { .. }
-        | Action::IptablesDelete { .. }
-        | Action::IptablesAllowPort { .. } => Some("firewall".into()),
-        Action::Systemctl { unit, .. } => Some(format!("service:{}", unit.as_deref().unwrap_or("*"))),
-    }
+    Some(action.resource())
 }
 
 /// Persist intent → execute → record outcome/outbox. Intent failure refuses execution.
@@ -72,6 +80,19 @@ pub async fn execute_audited(
         job_id: None,
         action: action.clone(),
     };
+    let mut params = action_params(&action);
+    #[cfg(target_os = "linux")]
+    if let Ok(super::dispatch::ExecutionMode::Socket { generation, .. }) =
+        super::dispatch::ExecutionMode::from_env()
+    {
+        let request = super::protocol::OperationRequest::new(
+            req.operation_id.clone(),
+            generation,
+            action.clone(),
+        );
+        params["generation"] = generation.into();
+        params["request_hash"] = request.request_hash.into();
+    }
     let intent = audit::begin_intent(
         pool,
         IntentSpec {
@@ -80,7 +101,7 @@ pub async fn execute_audited(
             request_id: None,
             action: action.id().to_string(),
             resource: resource_for(&action),
-            params: action_params(&action),
+            params,
             ip: None,
         },
     )
@@ -113,6 +134,7 @@ pub async fn execute_audited(
                     intent.operation_id,
                     audit_err.message()
                 );
+                return Err(AuditedError::Audit(audit_err));
             }
             Ok(result)
         }
@@ -138,7 +160,9 @@ pub async fn execute_audited(
             }))
         }
         Err(err) => {
-            let outcome = if err.is_rejected() {
+            let outcome = if err.is_unknown() {
+                Outcome::Unknown
+            } else if err.is_rejected() {
                 Outcome::Rejected
             } else {
                 Outcome::Failure

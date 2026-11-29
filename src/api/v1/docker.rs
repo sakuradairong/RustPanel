@@ -84,6 +84,9 @@ pub async fn list_images(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespons
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match image::list().await {
         Ok(images) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -99,6 +102,9 @@ pub async fn pull_image(user: AuthUser, pool: web::Data<DBPool>, body: web::Json
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match image::pull(&body.image).await {
         Ok(output) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -112,6 +118,9 @@ pub async fn pull_image(user: AuthUser, pool: web::Data<DBPool>, body: web::Json
 
 pub async fn remove_image(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<ContainerIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match image::remove(&path.id).await {
@@ -131,6 +140,9 @@ pub async fn inspect_container(user: AuthUser, pool: web::Data<DBPool>, path: we
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match container::inspect(&path.id).await {
         Ok(info) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -144,6 +156,9 @@ pub async fn inspect_container(user: AuthUser, pool: web::Data<DBPool>, path: we
 
 pub async fn container_stats(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<ContainerIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match container::stats(&path.id).await {
@@ -163,6 +178,9 @@ pub async fn list_containers(user: AuthUser, pool: web::Data<DBPool>, query: web
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     let all = query.all.unwrap_or(false);
     match container::list(all).await {
         Ok(containers) => HttpResponse::Ok().json(ResponseStructure {
@@ -177,6 +195,9 @@ pub async fn list_containers(user: AuthUser, pool: web::Data<DBPool>, query: web
 
 pub async fn create_container(user: AuthUser, pool: web::Data<DBPool>, body: web::Json<CreateContainerBody>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match container::create(
@@ -204,6 +225,9 @@ pub async fn start_container(user: AuthUser, pool: web::Data<DBPool>, path: web:
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match container::start(&path.id).await {
         Ok(_) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -217,6 +241,9 @@ pub async fn start_container(user: AuthUser, pool: web::Data<DBPool>, path: web:
 
 pub async fn stop_container(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<ContainerIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match container::stop(&path.id).await {
@@ -234,6 +261,9 @@ pub async fn restart_container(user: AuthUser, pool: web::Data<DBPool>, path: we
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match container::restart(&path.id).await {
         Ok(_) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -247,6 +277,9 @@ pub async fn restart_container(user: AuthUser, pool: web::Data<DBPool>, path: we
 
 pub async fn remove_container(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<ContainerIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match container::remove(&path.id).await {
@@ -264,6 +297,9 @@ pub async fn pause_container(user: AuthUser, pool: web::Data<DBPool>, path: web:
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match container::pause(&path.id).await {
         Ok(_) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -277,6 +313,9 @@ pub async fn pause_container(user: AuthUser, pool: web::Data<DBPool>, path: web:
 
 pub async fn unpause_container(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<ContainerIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match container::unpause(&path.id).await {
@@ -295,6 +334,9 @@ pub async fn prune_images(user: AuthUser, pool: web::Data<DBPool>, body: web::Js
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     let dangling_only = body.dangling_only.unwrap_or(true);
     match image::prune(dangling_only).await {
         Ok(result) => HttpResponse::Ok().json(ResponseStructure {
@@ -311,6 +353,9 @@ pub async fn prune_images(user: AuthUser, pool: web::Data<DBPool>, body: web::Js
 /// owners are never removed by the Docker API itself.
 pub async fn prune_volumes(user: AuthUser, pool: web::Data<DBPool>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match volume::prune().await {
@@ -334,6 +379,9 @@ pub async fn exec_container(
     body: web::Json<ExecContainerBody>,
 ) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     let cmd = body.cmd.trim();
@@ -379,6 +427,9 @@ pub async fn get_container_logs(
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match container::logs(&path.id, query.tail).await {
         Ok(logs) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -396,6 +447,9 @@ pub async fn list_networks(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespo
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match network::list().await {
         Ok(networks) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -409,6 +463,9 @@ pub async fn list_networks(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespo
 
 pub async fn create_network(user: AuthUser, pool: web::Data<DBPool>, body: web::Json<CreateNetworkBody>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     let driver = body.driver.clone().unwrap_or_else(|| String::from("bridge"));
@@ -425,6 +482,9 @@ pub async fn create_network(user: AuthUser, pool: web::Data<DBPool>, body: web::
 
 pub async fn remove_network(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<NetworkIdPath>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match network::remove(&path.id).await {
@@ -447,6 +507,9 @@ pub async fn connect_network(
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match network::connect(&path.id, &body.container_id).await {
         Ok(_) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -465,6 +528,9 @@ pub async fn disconnect_network(
     body: web::Json<NetworkConnectBody>,
 ) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     match network::disconnect(&path.id, &body.container_id).await {
@@ -492,6 +558,9 @@ pub async fn list_volumes(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespon
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     match volume::list().await {
         Ok(volumes) => HttpResponse::Ok().json(ResponseStructure {
             success: true, code: 200, message: String::from("success"),
@@ -505,6 +574,9 @@ pub async fn list_volumes(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespon
 
 pub async fn create_volume(user: AuthUser, pool: web::Data<DBPool>, body: web::Json<CreateVolumeBody>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     let driver = body.driver.as_deref().unwrap_or("local");
@@ -523,6 +595,9 @@ pub async fn remove_volume(user: AuthUser, pool: web::Data<DBPool>, path: web::P
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
+        return err.error_response();
+    }
     let name = path.into_inner();
     match volume::remove(&name).await {
         Ok(_) => HttpResponse::Ok().json(ResponseStructure {
@@ -537,6 +612,9 @@ pub async fn remove_volume(user: AuthUser, pool: web::Data<DBPool>, path: web::P
 
 pub async fn inspect_volume(user: AuthUser, pool: web::Data<DBPool>, path: web::Path<String>) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_DOCKER_READ) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("docker.direct") {
         return err.error_response();
     }
     let name = path.into_inner();

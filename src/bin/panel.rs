@@ -44,6 +44,9 @@ async fn greet(
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    rust_panel::privileged::dispatch::ExecutionMode::from_env()
+        .and_then(|mode| mode.validate_startup())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.message()))?;
     SECURITY_KEYS.as_ref().map_err(|message| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, message.clone())
     })?;

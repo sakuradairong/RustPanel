@@ -1,6 +1,6 @@
 # Runner V1：协议、持久证据与部署边界
 
-CP0 切片 #1（RP-07/09）提供同 crate 的 Linux binary `rp-runner`，以及 `privileged::protocol::HostOperations` 的 socket 客户端 `privileged::socket::RunnerClient`。旧面板的 `execute_audited`、SQLite 审计 intent/outbox 和认证授权门禁保留；面板路由迁移、非 root 部署与 Docker socket 隔离属于切片 #2。本切片不代表 CP0 或生产准入完成。
+CP0 切片 #1（RP-07/09）提供同 crate 的 Linux binary `rp-runner`，以及 `privileged::protocol::HostOperations` 的 socket 客户端 `privileged::socket::RunnerClient`。切片 #2 将面板 firewall/service 的 `execute`、`execute_audited` 统一接入 `privileged::dispatch`，保留 SQLite 审计 intent/outbox 和认证授权门禁；其余未迁移入口在 runner 模式关闭。详见 [94 项路由审计](runner-route-audit.md)。代码/测试存在不代表 Ubuntu 24.04 VM DoD、完整 CP0 或生产准入完成。
 
 ## 协议与身份
 
@@ -52,4 +52,41 @@ cargo build --locked --bin rp-runner
   --allow-uid <installed-panel-uid>
 ```
 
-本轮测试使用临时私有路径与无害可执行 fixture，不操作真实 systemd/firewall/Docker。Ubuntu 24.04 systemd unit、root:rustpanel 跨 UID 连通/拒绝、panel 降权、Docker deny、真实断电与磁盘满、外部状态 reconcile 和性能基线均尚未进行 VM 验收。
+测试使用临时私有路径与无害可执行 fixture，不操作真实 systemd/firewall/Docker。Ubuntu 24.04 systemd unit、root:rustpanel 跨 UID 连通/拒绝、panel 降权、Docker deny、真实断电与磁盘满、外部状态 reconcile 和性能基线均尚未进行 VM 验收。
+
+## 面板执行配置（切片 #2）
+
+| 环境变量 | 语义 |
+| --- | --- |
+| `RP_RUNNER_REQUIRED` | `1`/`true` 强制 socket；`0`/`false` 或未设置仅允许在未配置 socket 时进入 Local 兼容模式；其他值为配置错误 |
+| `RP_RUNNER_SOCKET` | 存在即启用 socket 模式（即使 REQUIRED=0）；必须绝对路径，空字符串或相对路径拒绝，不回退 |
+| `RP_RUNNER_UID` | 客户端预期的 runner `SO_PEERCRED` UID，默认 0；只有显式的本地无特权测试/安装才覆盖 |
+| `RP_RUNNER_GENERATION` | 正整数，默认 1；当前为安装 epoch，写入 request hash 和审计 params；不得因通信失败自动递增；#3 Jobs 再实现资源租约分配 |
+
+UID/generation 仅在 socket 模式解析。面板进程环境应由安装者固定，修改后重启；不提供 HTTP 切换。runner policy 与 journal 的根权限来源独立于这些面板配置，actor_id 只写控制库审计、不传给 runner 授权。没有任何请求指定 shell、可执行路径、环境或自由 argv 的协议能力。
+
+`panel` 在创建数据库、交付 bootstrap 凭据和监听 HTTP 前检查配置。socket 模式要求面板 EUID 非 0、主/附加组不含 `docker`；检查 `/run/docker.sock`、`/var/run/docker.sock` 及 `DOCKER_HOST=unix://...` 的有效写权限，具备权限即拒启，无法完成检查同样拒启。检查不连接 Docker daemon，也不要求 Docker 已安装或运行。部署方还必须约束 ACL、自定义/rootless socket、远程 Docker 地址和授权服务；应用的全部直接 Docker handler 与连接工厂在该模式下均已关闭。启动检查是纵深防御，不能替代 OS 权限隔离。
+
+默认未启用 runner 的 Local 模式只为既有安装、开发及旧测试保留进程内执行；它不是非 root 生产部署的安全模式。非 root 生产安装必须显式启用 REQUIRED 和下述 unit，不把普通用户启动旧模式当作已隔离。
+
+宿主写先持久化审计 intent，以同一个 `operation_id` 构造 V1 请求；审计 resource、generation、request_hash 与 journal 对齐。runner 独立执行 peer/policy/resource/unit/fencing 检查。调用失败绝不回退本地：Transport/Deadline 后最多一次只读 inspect，找到并校验相同 ID/hash/resource/generation 的持久结果才能确认；未能确认则记录 `unknown`。不自动重试 apply，HTTP 新请求也不是上次动作的恢复协议；调用方收到 unknown 必须保存返回 ID 并进入人工 inspect/reconcile，不能盲目重发请求。
+
+| runner / adapter 结果 | HTTP | 审计 |
+| --- | --- | --- |
+| PolicyDenied / Unauthorized | 403 | rejected |
+| Conflict / StaleGeneration / ResourceBlocked | 409 | failure（明确拒绝执行） |
+| OperationState::Unknown、结果关联不一致 | 502，`success=false`，返回 operation_id | intent.status 与 event.outcome 均为 unknown |
+| JournalUnavailable / Overloaded | 503 | failure（未开始动作） |
+| Transport / I/O Deadline，inspect 无法确认 | 503，保留 operation_id/runner_code | unknown，不能推断无副作用 |
+| 配置不完整/错误、审计 intent 不可写 | 503 | intent 可写时记录拒绝执行结果；intent 不可写则不调用 runner |
+| 未迁移 legacy 入口 | 501（配置错误为 503） | 在 I/O 前拒绝，不创建假成功事件 |
+
+其余协议错误沿用 V1 的 400/408/413 分类；面板将通信 Deadline 保守映射为 503。成功意味着命令 exit 0 且 runner 结果持久化；外部业务健康并未因此得到验证。runner Unknown 即使带 exit 0 也不会进入 HTTP 成功分支。审计完成写入失败同样返回非成功，保留 runner journal 和 pending intent，后续维护将 stale pending 标为 unknown；不能重跑宿主动作来补审计。
+
+## systemd 候选部署与 VM 验收边界
+
+[panel unit](../deploy/rustpanel.service.example) 使用 `User=rustpanel`、`Group=rustpanel`、`NoNewPrivileges=yes`、`ProtectSystem=strict`、空 capability 集，仅 `/var/lib/rustpanel` 可写；屏蔽常用 Docker socket 和 runner 私有 policy/journal。工作目录保留相对 `config/`、`public/`、`runtime/`、`data.db3`；安装者先从样例准备配置、前端链接与受限密钥文件。面板仅使用 loopback HTTP，由 HTTPS 反代提供 TLS；反代环境还应设置 `RP_COOKIE_SECURE=1`。
+
+[runner unit](../deploy/rp-runner.service.example) 使用 root EUID、rustpanel GID；systemd 创建 `/run/rustpanel-runner` 为 root:rustpanel 0750，runner 创建 socket 为 root:rustpanel **0660**，panel 对父目录无写权限。journal 父目录及实际 journal 为 root-only。policy 中 `allowed_uids` 必须替换为真实安装 UID，默认示例只授权一个服务的 status；没有默认防火墙写许可。模板空 capability 集与 status-only policy 对齐；启用 firewall 需要 watchdog、显式动作/resource allowlist、按真实命令评估 CAP_NET_ADMIN 和 hardening，而不是直接放宽所有限制。
+
+**待 Ubuntu 24.04 原生 VM 实测**：`systemd-analyze verify/security`；跨 UID/GID socket 连通、0660/父目录不可写、错误 UID/unit/rule 被拒；panel 不在 docker 组且所有可达 Docker socket 的直接访问失败；runner policy/journal 对 panel 不可写；NoNewPrivileges/ProtectSystem/ReadWritePaths 对实际命令有效；真实 systemd/firewall 动作与业务健康；SIGTERM 排空、外部子进程核对、断电/磁盘满与人工 reconcile。模板语法检查或本地 fixture 测试都不替代这些验收。

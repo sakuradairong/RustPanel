@@ -27,10 +27,16 @@ pub struct CreateSiteBody {
 }
 
 pub async fn apache_status(_: AuthUser) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("webserver.config_test") {
+        return err.error_response();
+    }
     server_status("apache", apache::detect().await, apache_status_of).await
 }
 
 pub async fn caddy_status(_: AuthUser) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("webserver.config_test") {
+        return err.error_response();
+    }
     server_status("caddy", caddy::detect().await, caddy_status_of).await
 }
 
@@ -61,7 +67,10 @@ pub async fn list_caddy_sites(_: AuthUser) -> HttpResponse {
 }
 
 fn deny_without_site_write(user: &AuthUser, pool: &DBPool) -> Option<HttpResponse> {
-    rbac::require_perm(pool, user, PERM_SITE_WRITE)
+    if let Err(err) = rbac::require_perm(pool, user, PERM_SITE_WRITE) {
+        return Some(err.error_response());
+    }
+    crate::privileged::dispatch::guard_legacy("site.write")
         .err()
         .map(|err| err.error_response())
 }

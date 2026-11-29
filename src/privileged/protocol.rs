@@ -154,13 +154,7 @@ impl OperationRequest {
     }
 }
 pub fn resource_for(action: &Action) -> String {
-    match action {
-        Action::Systemctl {
-            unit: Some(unit), ..
-        } => format!("service:{unit}"),
-        Action::Systemctl { .. } => "services".into(),
-        _ => "firewall".into(),
-    }
+    action.resource()
 }
 pub fn check_id(id: &str) -> Result<(), ProtocolError> {
     if id.is_empty()

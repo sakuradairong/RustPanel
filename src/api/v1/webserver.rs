@@ -18,7 +18,10 @@ use crate::service::db::DBPool;
 use crate::service::rbac::{self, PERM_SITE_WRITE};
 
 fn deny_without_site_write(user: &AuthUser, pool: &DBPool) -> Option<HttpResponse> {
-    rbac::require_perm(pool, user, PERM_SITE_WRITE)
+    if let Err(err) = rbac::require_perm(pool, user, PERM_SITE_WRITE) {
+        return Some(err.error_response());
+    }
+    crate::privileged::dispatch::guard_legacy("site.write")
         .err()
         .map(|err| err.error_response())
 }
@@ -147,6 +150,9 @@ fn is_linux() -> bool {
 }
 
 pub async fn get_webserver_status(_: AuthUser) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("webserver.config_test") {
+        return err.error_response();
+    }
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
             success: false,

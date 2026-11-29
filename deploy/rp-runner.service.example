@@ -1,0 +1,46 @@
+# Candidate for Ubuntu 24.04/systemd; NOT evidence of validated host isolation.
+# Install binary /opt/rustpanel/rp-runner and /etc/rustpanel/runner-policy.json
+# root-owned, panel-unwritable, no symlink path components (policy mode 0600).
+# Set policy.allowed_uids to the actual rustpanel UID (sample 1000 is a placeholder).
+# RuntimeDirectory is root:rustpanel 0750: panel may traverse, NEVER write it.
+# Runner creates runner.sock as root:rustpanel 0660 (Group below supplies socket GID).
+# Journal parent + journal/operations.log remain root-only (0700 / 0600).
+[Unit]
+Description=RustPanel restricted privileged runner
+After=local-fs.target
+Before=rustpanel.service
+
+[Service]
+Type=simple
+User=root
+Group=rustpanel
+ExecStart=/opt/rustpanel/rp-runner --socket /run/rustpanel-runner/runner.sock --policy /etc/rustpanel/runner-policy.json --journal-dir /var/lib/rustpanel-runner/journal --journal-max-bytes 8388608
+RuntimeDirectory=rustpanel-runner
+RuntimeDirectoryMode=0750
+StateDirectory=rustpanel-runner
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/rustpanel-runner /var/lib/rustpanel-runner
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+# Empty capabilities fit the shipped status-only policy. After a firewall watchdog
+# and real iptables VM tests, a deliberate override may grant CAP_NET_ADMIN.
+# Do not enable firewall writes just because the fixture integration tests pass.
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Drain active command + bounded reap + fsync before systemd kills the unit.
+TimeoutStopSec=75s
+KillMode=mixed
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

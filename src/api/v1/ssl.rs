@@ -173,6 +173,9 @@ pub async fn setup_certbot(user: AuthUser, pool: web::Data<DBPool>) -> HttpRespo
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_DEPLOY) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
+        return err.error_response();
+    }
 
     // Force install attempt regardless of current state
     let _ = tokio::fs::create_dir_all(MANAGED_CERTBOT_DIR).await;
@@ -350,6 +353,9 @@ pub async fn list_acme_providers(_: crate::api::auth::AuthUser) -> HttpResponse 
 
 /// GET /api/v1/ssl/accounts — list ACME accounts
 pub async fn list_acme_accounts(_: crate::api::auth::AuthUser) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certbot.query_with_install_and_locks") {
+        return err.error_response();
+    }
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
             success: false, code: 400,
@@ -396,6 +402,9 @@ pub async fn register_acme_account(user: AuthUser, pool: web::Data<DBPool>, body
     // Cert lifecycle is role-driven (operator holds cert:issue/deploy);
     // admin-only gating would make the seeded operator perms unreachable.
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
         return err.error_response();
     }
 
@@ -447,6 +456,9 @@ pub async fn register_acme_account(user: AuthUser, pool: web::Data<DBPool>, body
 
 /// GET /api/v1/ssl/certificates — list certificates
 pub async fn list_certificates(_: crate::api::auth::AuthUser) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certbot.query_with_install_and_locks") {
+        return err.error_response();
+    }
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
             success: false, code: 400,
@@ -498,6 +510,9 @@ pub async fn list_certificates(_: crate::api::auth::AuthUser) -> HttpResponse {
 
 /// GET /api/v1/ssl/certificates/{domain} — get certificate detail
 pub async fn get_certificate_detail(_: crate::api::auth::AuthUser, path: web::Path<String>) -> HttpResponse {
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certbot.query_with_install_and_locks") {
+        return err.error_response();
+    }
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
             success: false, code: 400,
@@ -554,6 +569,9 @@ pub async fn issue_certificate(user: AuthUser, pool: web::Data<DBPool>, body: we
     // Cert lifecycle is role-driven (operator holds cert:issue/deploy);
     // admin-only gating would make the seeded operator perms unreachable.
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
         return err.error_response();
     }
 
@@ -660,6 +678,9 @@ pub async fn renew_certificate(user: AuthUser, pool: web::Data<DBPool>, path: we
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
+        return err.error_response();
+    }
 
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
@@ -711,6 +732,9 @@ pub async fn delete_certificate(user: AuthUser, pool: web::Data<DBPool>, path: w
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
+        return err.error_response();
+    }
 
     if !is_linux() {
         return HttpResponse::BadRequest().json(ResponseStructureError {
@@ -759,6 +783,9 @@ pub async fn deploy_certificate(user: AuthUser, pool: web::Data<DBPool>, body: w
     // Cert lifecycle is role-driven (operator holds cert:issue/deploy);
     // admin-only gating would make the seeded operator perms unreachable.
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_DEPLOY) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
         return err.error_response();
     }
 
@@ -885,6 +912,9 @@ pub async fn upload_certificate(user: AuthUser, pool: web::Data<DBPool>, body: w
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
+        return err.error_response();
+    }
 
     let cert_dir = format!("{}/certificates/{}", MANAGED_CERTBOT_DIR, body.name);
     let _ = tokio::fs::create_dir_all(&cert_dir).await;
@@ -990,6 +1020,9 @@ pub async fn self_signed_certificate(user: AuthUser, pool: web::Data<DBPool>, bo
     // Cert lifecycle is role-driven (operator holds cert:issue/deploy);
     // admin-only gating would make the seeded operator perms unreachable.
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_CERT_ISSUE) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("certificate.legacy") {
         return err.error_response();
     }
 

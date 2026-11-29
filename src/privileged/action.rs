@@ -50,6 +50,16 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn resource(&self) -> String {
+        match self {
+            Self::Systemctl {
+                unit: Some(unit), ..
+            } => format!("service:{unit}"),
+            Self::Systemctl { .. } => "services".into(),
+            _ => "firewall".into(),
+        }
+    }
+
     pub fn id(&self) -> &'static str {
         match self {
             Self::IptablesList => "iptables.list",
@@ -82,9 +92,11 @@ impl Action {
     /// Max combined stdout+stderr bytes retained.
     pub fn output_limit(&self) -> usize {
         match self {
-            Self::IptablesList | Self::Systemctl { verb: SystemctlVerb::ListUnits, .. } => {
-                512 * 1024
-            }
+            Self::IptablesList
+            | Self::Systemctl {
+                verb: SystemctlVerb::ListUnits,
+                ..
+            } => 512 * 1024,
             Self::Systemctl {
                 verb: SystemctlVerb::Status,
                 ..

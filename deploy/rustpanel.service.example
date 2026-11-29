@@ -1,0 +1,46 @@
+# Candidate for Ubuntu 24.04/systemd; requires native VM acceptance before deployment.
+# Install panel/public under /opt/rustpanel (root-owned). Working directory layout:
+# /var/lib/rustpanel/config/{conf,log4rs}.yaml and public -> /opt/rustpanel/public.
+# conf.database.path must be ./data.db3; bind 127.0.0.1 behind an HTTPS proxy.
+# /etc/rustpanel/panel.env supplies independent signing/session keys and
+# RP_MASTER_KEY_FILE (0600, owned by rustpanel); never place secrets in this unit.
+# Create rustpanel user/group WITHOUT docker/sudo membership. No direct Docker access.
+[Unit]
+Description=RustPanel non-root control plane
+Requires=rp-runner.service
+After=network.target rp-runner.service
+
+[Service]
+Type=simple
+User=rustpanel
+Group=rustpanel
+WorkingDirectory=/var/lib/rustpanel
+ExecStart=/opt/rustpanel/panel
+EnvironmentFile=/etc/rustpanel/panel.env
+Environment=RP_RUNNER_REQUIRED=1
+Environment=RP_RUNNER_SOCKET=/run/rustpanel-runner/runner.sock
+Environment=RP_RUNNER_UID=0
+Environment=RP_RUNNER_GENERATION=1
+StateDirectory=rustpanel
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/rustpanel
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
+InaccessiblePaths=/var/lib/rustpanel-runner /etc/rustpanel/runner-policy.json
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

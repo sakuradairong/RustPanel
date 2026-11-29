@@ -11,14 +11,66 @@ use super::validate;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerError {
     Rejected(String),
-    TimedOut { action: String, timeout_ms: u64 },
+    TimedOut {
+        action: String,
+        timeout_ms: u64,
+    },
     Spawn(String),
     Io(String),
+    Unavailable(String),
+    Unsupported(String),
+    Unknown {
+        operation_id: String,
+        detail: String,
+    },
+    #[cfg(target_os = "linux")]
+    Protocol {
+        operation_id: String,
+        error: super::protocol::ProtocolError,
+        uncertain: bool,
+    },
 }
 
 impl RunnerError {
     pub fn is_rejected(&self) -> bool {
-        matches!(self, Self::Rejected(_))
+        if matches!(self, Self::Rejected(_) | Self::Unsupported(_)) {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Self::Protocol { error, .. } = self {
+            return error.http_status() == 403;
+        }
+        false
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        if matches!(self, Self::Unknown { .. }) {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Self::Protocol { uncertain, .. } = self {
+            return *uncertain;
+        }
+        false
+    }
+
+    pub fn http_status(&self) -> actix_web::http::StatusCode {
+        use actix_web::http::StatusCode;
+        match self {
+            Self::Rejected(_) => StatusCode::FORBIDDEN,
+            Self::Unsupported(_) => StatusCode::NOT_IMPLEMENTED,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unknown { .. } => StatusCode::BAD_GATEWAY,
+            #[cfg(target_os = "linux")]
+            Self::Protocol { error, .. } => {
+                if error.code == super::protocol::ErrorCode::Deadline {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::from_u16(error.http_status()).expect("protocol status")
+                }
+            }
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
     }
 
     pub fn message(&self) -> String {
@@ -27,7 +79,24 @@ impl RunnerError {
             Self::TimedOut { action, timeout_ms } => {
                 format!("action {action} timed out after {timeout_ms}ms")
             }
-            Self::Spawn(m) | Self::Io(m) => m.clone(),
+            Self::Spawn(m) | Self::Io(m) | Self::Unavailable(m) | Self::Unsupported(m) => m.clone(),
+            Self::Unknown {
+                operation_id,
+                detail,
+            } => format!("{operation_id}: {detail}"),
+            #[cfg(target_os = "linux")]
+            Self::Protocol {
+                operation_id,
+                error,
+                uncertain,
+            } => format!(
+                "{operation_id}: {error}{}",
+                if *uncertain {
+                    "; execution unknown; inspect original operation_id"
+                } else {
+                    ""
+                }
+            ),
         }
     }
 }
@@ -39,6 +108,32 @@ impl std::fmt::Display for RunnerError {
 }
 
 impl std::error::Error for RunnerError {}
+
+impl actix_web::ResponseError for RunnerError {
+    fn status_code(&self) -> actix_web::http::StatusCode {
+        self.http_status()
+    }
+    fn error_response(&self) -> actix_web::HttpResponse {
+        let mut body = serde_json::json!({"success": false, "code": self.http_status().as_u16(), "message": self.message()});
+        match self {
+            Self::Unknown { operation_id, .. } => {
+                body["operation_id"] = operation_id.as_str().into();
+                body["runner_code"] = "unknown".into();
+            }
+            #[cfg(target_os = "linux")]
+            Self::Protocol {
+                operation_id,
+                error,
+                ..
+            } => {
+                body["operation_id"] = operation_id.as_str().into();
+                body["runner_code"] = serde_json::to_value(error.code).expect("error code");
+            }
+            _ => (),
+        }
+        actix_web::HttpResponse::build(self.http_status()).json(body)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RunnerRequest {
@@ -116,12 +211,7 @@ fn build_command(action: &Action) -> Result<Command, RunnerError> {
             let mut cmd = Command::new("systemctl");
             match verb {
                 SystemctlVerb::ListUnits => {
-                    cmd.args([
-                        "list-units",
-                        "--type=service",
-                        "--no-pager",
-                        "--no-legend",
-                    ]);
+                    cmd.args(["list-units", "--type=service", "--no-pager", "--no-legend"]);
                 }
                 SystemctlVerb::Status => {
                     let unit = unit.as_deref().ok_or_else(|| {
@@ -143,13 +233,19 @@ fn build_command(action: &Action) -> Result<Command, RunnerError> {
 
 /// Run a whitelisted action. Never routes through a shell.
 pub async fn execute(req: RunnerRequest) -> Result<RunnerResult, RunnerError> {
+    super::dispatch::execute(req).await
+}
+
+pub(super) async fn execute_local(req: RunnerRequest) -> Result<RunnerResult, RunnerError> {
     validate::validate_action(&req.action)?;
     let action_id = req.action.id().to_string();
     let timeout_ms = req.action.timeout_ms();
     let output_limit = req.action.output_limit();
 
     let mut cmd = build_command(&req.action)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     // New process group so timeout can signal the whole tree (Linux).
     #[cfg(unix)]
@@ -212,10 +308,7 @@ pub async fn execute(req: RunnerRequest) -> Result<RunnerResult, RunnerError> {
 }
 
 /// Build a request helper used by HTTP handlers.
-pub fn request_for(
-    actor_id: Option<i32>,
-    action: Action,
-) -> RunnerRequest {
+pub fn request_for(actor_id: Option<i32>, action: Action) -> RunnerRequest {
     RunnerRequest {
         operation_id: new_operation_id(),
         actor_id,
@@ -231,10 +324,7 @@ pub fn new_operation_id() -> String {
         .take(16)
         .map(char::from)
         .collect();
-    format!(
-        "op-{}-{suffix}",
-        chrono::Utc::now().timestamp_millis()
-    )
+    format!("op-{}-{suffix}", chrono::Utc::now().timestamp_millis())
 }
 
 #[cfg(test)]
@@ -283,7 +373,9 @@ mod tests {
         let started = Instant::now();
         let mut cmd = Command::new("sleep");
         cmd.arg("5");
-        cmd.stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        cmd.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {

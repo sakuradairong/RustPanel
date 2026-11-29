@@ -35,34 +35,13 @@ fn is_linux() -> bool {
 }
 
 fn runner_error_response(err: privileged::RunnerError) -> HttpResponse {
-    if err.is_rejected() {
-        ResponseStructureError::forbidden(&err.message())
-    } else {
-        HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false,
-            code: 500,
-            message: err.message(),
-        })
-    }
+    err.error_response()
 }
 
 fn audited_error_response(err: AuditedError) -> HttpResponse {
-    if err.is_unavailable() {
-        HttpResponse::ServiceUnavailable().json(ResponseStructureError {
-            success: false,
-            code: 503,
-            message: err.message(),
-        })
-    } else if err.is_rejected() {
-        ResponseStructureError::forbidden(&err.message())
-    } else {
-        HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false,
-            code: 500,
-            message: err.message(),
-        })
-    }
+    err.error_response()
 }
+
 
 pub async fn list_services(user: AuthUser, _pool: web::Data<DBPool>) -> HttpResponse {
     if !is_linux() {

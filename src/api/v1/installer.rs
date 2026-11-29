@@ -80,6 +80,9 @@ pub async fn install_software(
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_APP_INSTALL) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("installer.write") {
+        return err.error_response();
+    }
     let software_type = match body.software.to_lowercase().as_str() {
         "nginx" => SoftwareType::Nginx,
         "apache" => SoftwareType::Apache,
@@ -138,6 +141,9 @@ pub async fn uninstall_software(
     body: web::Json<UninstallBody>,
 ) -> HttpResponse {
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_APP_UNINSTALL) {
+        return err.error_response();
+    }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("installer.write") {
         return err.error_response();
     }
     let software_type = match body.software.to_lowercase().as_str() {

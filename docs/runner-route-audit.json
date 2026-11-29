@@ -1,0 +1,942 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/v1/login/sign/{security_dir}",
+    "handler": "login::sign",
+    "permission": "public + security_dir + credentials + rate limit",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite credentials/sessions",
+    "next_slice": "RP-23/session; login compat"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/login/security_dir",
+    "handler": "login::get_security_dir",
+    "permission": "public + security_dir",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "config read",
+    "next_slice": "RP-23/session; login compat"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/login/logout",
+    "handler": "login::logout",
+    "permission": "AuthUser (own session)",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite credentials/sessions",
+    "next_slice": "RP-23/session; login compat"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/log/list",
+    "handler": "log::list_logs",
+    "permission": "log:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "bounded log roots/dirfd; list metadata",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/log/read",
+    "handler": "log::read_log",
+    "permission": "log:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "bounded log roots/dirfd; list metadata",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/file/list",
+    "handler": "file::list",
+    "permission": "file:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "dirfd managed roots",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/file/roots",
+    "handler": "file::roots",
+    "permission": "file:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "dirfd managed roots",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/file/content",
+    "handler": "file::content",
+    "permission": "file:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "dirfd managed roots",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/file/save",
+    "handler": "file::save",
+    "permission": "file:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "dirfd managed roots; atomic file save + intent",
+    "next_slice": "RP-06/RP-07 managed file action"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/user/me",
+    "handler": "user::get_me",
+    "permission": "AuthUser (own identity)",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "SQLite identity/permissions/sessions",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/user/change-password",
+    "handler": "user::change_password",
+    "permission": "AuthUser (own identity)",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite identity/permissions/sessions",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/user/menus",
+    "handler": "user::get_menus",
+    "permission": "AuthUser (own identity)",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "SQLite identity/permissions/sessions",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/os_info",
+    "handler": "os::os_info",
+    "permission": "AuthUser",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "sysinfo/os metadata",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/process/list",
+    "handler": "process::list_processes",
+    "permission": "process:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "sysinfo process list",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/process/kill/{pid}",
+    "handler": "process::kill_process",
+    "permission": "process:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Command kill -9",
+    "next_slice": "RP-07 typed process identity/policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/containers",
+    "handler": "docker::list_containers",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers",
+    "handler": "docker::create_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/start",
+    "handler": "docker::start_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/stop",
+    "handler": "docker::stop_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/restart",
+    "handler": "docker::restart_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/remove",
+    "handler": "docker::remove_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/pause",
+    "handler": "docker::pause_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/unpause",
+    "handler": "docker::unpause_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/containers/{id}/exec",
+    "handler": "docker::exec_container",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/containers/{id}/logs",
+    "handler": "docker::get_container_logs",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/containers/{id}/inspect",
+    "handler": "docker::inspect_container",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/containers/{id}/stats",
+    "handler": "docker::container_stats",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/images",
+    "handler": "docker::list_images",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/images/pull",
+    "handler": "docker::pull_image",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/images/prune",
+    "handler": "docker::prune_images",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/images/{id}/remove",
+    "handler": "docker::remove_image",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/networks",
+    "handler": "docker::list_networks",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/networks",
+    "handler": "docker::create_network",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/networks/{id}/remove",
+    "handler": "docker::remove_network",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/networks/{id}/connect",
+    "handler": "docker::connect_network",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/networks/{id}/disconnect",
+    "handler": "docker::disconnect_network",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/volumes",
+    "handler": "docker::list_volumes",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/volumes",
+    "handler": "docker::create_volume",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/volumes/prune",
+    "handler": "docker::prune_volumes",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/docker/volumes/{name}",
+    "handler": "docker::inspect_volume",
+    "permission": "docker:read",
+    "host_write": "no (Docker host data)",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/docker/volumes/{name}/remove",
+    "handler": "docker::remove_volume",
+    "permission": "docker:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "Bollard direct Docker socket",
+    "next_slice": "#6/RP-18/30 Docker policy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/firewall/status",
+    "handler": "firewall::get_firewall_status",
+    "permission": "firewall:read",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "RP-07/watchdog VM"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/firewall/rules",
+    "handler": "firewall::list_iptables_rules",
+    "permission": "firewall:read",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "RP-07/watchdog VM"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/firewall/rules",
+    "handler": "firewall::add_iptables_rule",
+    "permission": "firewall:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "V1 apply → policy denies free-form iptables.append",
+    "next_slice": "RP-07 semantic rule policy"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/firewall/rules/{chain}",
+    "handler": "firewall::delete_iptables_rule",
+    "permission": "firewall:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "RP-07/watchdog VM"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/firewall/port",
+    "handler": "firewall::enable_port",
+    "permission": "firewall:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "RP-07/watchdog VM"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/status",
+    "handler": "webserver::get_webserver_status",
+    "permission": "AuthUser",
+    "host_write": "possible (config test/log/module effects)",
+    "runner_mode": "closed",
+    "legacy_path": "nginx/apache/caddy config test + status commands",
+    "next_slice": "#4/RP-27 safe inspect"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/sites",
+    "handler": "webserver::list_nginx_sites",
+    "permission": "AuthUser",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "metadata/config reads (nginx/apache/caddy)",
+    "next_slice": "#4/RP-27 resource adoption"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/sites",
+    "handler": "webserver::create_nginx_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/webserver/sites/{name}",
+    "handler": "webserver::delete_nginx_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/sites/{name}/enable",
+    "handler": "webserver::enable_nginx_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/sites/{name}/disable",
+    "handler": "webserver::disable_nginx_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/reload",
+    "handler": "webserver::reload_nginx",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/apache/status",
+    "handler": "sites::apache_status",
+    "permission": "AuthUser",
+    "host_write": "possible (config test/log/module effects)",
+    "runner_mode": "closed",
+    "legacy_path": "nginx/apache/caddy config test + status commands",
+    "next_slice": "#4/RP-27 safe inspect"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/apache/sites",
+    "handler": "sites::list_apache_sites",
+    "permission": "AuthUser",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "metadata/config reads (nginx/apache/caddy)",
+    "next_slice": "#4/RP-27 resource adoption"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/apache/sites",
+    "handler": "sites::create_apache_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/webserver/apache/sites/{name}",
+    "handler": "sites::delete_apache_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/apache/sites/{name}/enable",
+    "handler": "sites::enable_apache_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/apache/sites/{name}/disable",
+    "handler": "sites::disable_apache_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/apache/reload",
+    "handler": "sites::reload_apache",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/caddy/status",
+    "handler": "sites::caddy_status",
+    "permission": "AuthUser",
+    "host_write": "possible (config test/log/module effects)",
+    "runner_mode": "closed",
+    "legacy_path": "nginx/apache/caddy config test + status commands",
+    "next_slice": "#4/RP-27 safe inspect"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webserver/caddy/sites",
+    "handler": "sites::list_caddy_sites",
+    "permission": "site:write",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "metadata/config reads (nginx/apache/caddy)",
+    "next_slice": "#4/RP-27 resource adoption"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/caddy/sites",
+    "handler": "sites::create_caddy_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/webserver/caddy/sites/{name}",
+    "handler": "sites::delete_caddy_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/caddy/sites/{name}/enable",
+    "handler": "sites::enable_caddy_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/caddy/sites/{name}/disable",
+    "handler": "sites::disable_caddy_site",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webserver/caddy/reload",
+    "handler": "sites::reload_caddy",
+    "permission": "site:write",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "direct config write/symlink/delete + test/reload",
+    "next_slice": "#4/RP-27 managed config adapter"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/ssl/providers",
+    "handler": "ssl::list_acme_providers",
+    "permission": "AuthUser",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "static provider/plugin catalog",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/ssl/accounts",
+    "handler": "ssl::list_acme_accounts",
+    "permission": "AuthUser",
+    "host_write": "possible (autoinstall/locks/log)",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/accounts",
+    "handler": "ssl::register_acme_account",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/ssl/certificates",
+    "handler": "ssl::list_certificates",
+    "permission": "AuthUser",
+    "host_write": "possible (autoinstall/locks/log)",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/ssl/certificates/{domain}",
+    "handler": "ssl::get_certificate_detail",
+    "permission": "AuthUser",
+    "host_write": "possible (autoinstall/locks/log)",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/ssl/certificates/{domain}",
+    "handler": "ssl::delete_certificate",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/issue",
+    "handler": "ssl::issue_certificate",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/renew/{domain}",
+    "handler": "ssl::renew_certificate",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/deploy",
+    "handler": "ssl::deploy_certificate",
+    "permission": "cert:deploy",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/setup",
+    "handler": "ssl::setup_certbot",
+    "permission": "cert:deploy",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/upload",
+    "handler": "ssl::upload_certificate",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ssl/self-signed",
+    "handler": "ssl::self_signed_certificate",
+    "permission": "cert:issue",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "find_certbot → ensure_certbot + certbot/OpenSSL; config/cert file writes",
+    "next_slice": "RP-07 + RP-08 secret_ref/ACME; #4 deploy"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/monitor",
+    "handler": "monitor::monitor_sse",
+    "permission": "session-bound one-time ticket or Bearer",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "SQLite SSE ticket; sysinfo stream",
+    "next_slice": "RP-12/jobs SSE"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/monitor/tickets",
+    "handler": "monitor::issue_sse_ticket",
+    "permission": "AuthUser + ticket quota",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite SSE ticket; sysinfo stream",
+    "next_slice": "RP-12/jobs SSE"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/installer/list",
+    "handler": "installer::list_software",
+    "permission": "app:read",
+    "host_write": "no",
+    "runner_mode": "read",
+    "legacy_path": "static catalog",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/installer/install",
+    "handler": "installer::install_software",
+    "permission": "app:install",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "web::block + installer shell/package/build commands",
+    "next_slice": "RP-07; source installers paused"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/installer/uninstall",
+    "handler": "installer::uninstall_software",
+    "permission": "app:uninstall",
+    "host_write": "yes",
+    "runner_mode": "closed",
+    "legacy_path": "web::block + installer shell/package/build commands",
+    "next_slice": "RP-07; source installers paused"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/users",
+    "handler": "admin::list_users",
+    "permission": "AdminUser/user:admin",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite user/role/session transaction",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/admin/users",
+    "handler": "admin::create_user",
+    "permission": "AdminUser/user:admin",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite user/role/session transaction",
+    "next_slice": "—"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/admin/users/{id}",
+    "handler": "admin::update_user",
+    "permission": "AdminUser/user:admin",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite user/role/session transaction",
+    "next_slice": "—"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/admin/users/{id}",
+    "handler": "admin::delete_user",
+    "permission": "AdminUser/user:admin",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite user/role/session transaction",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/admin/users/{id}/reset-password",
+    "handler": "admin::reset_password",
+    "permission": "AdminUser/user:admin",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite user/role/session transaction",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/service/list",
+    "handler": "service::list_services",
+    "permission": "AuthUser",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "#3 Jobs/lease generation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/service/{name}/start",
+    "handler": "service::start_service",
+    "permission": "service:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "#3 Jobs/lease generation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/service/{name}/stop",
+    "handler": "service::stop_service",
+    "permission": "service:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "#3 Jobs/lease generation"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/service/{name}/restart",
+    "handler": "service::restart_service",
+    "permission": "service:write",
+    "host_write": "yes",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "#3 Jobs/lease generation"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/service/{name}/status",
+    "handler": "service::get_service_status",
+    "permission": "service:write",
+    "host_write": "no",
+    "runner_mode": "socket",
+    "legacy_path": "privileged execute / execute_audited → V1 socket → journal",
+    "next_slice": "#3 Jobs/lease generation"
+  }
+]

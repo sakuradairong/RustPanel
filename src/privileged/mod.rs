@@ -1,16 +1,16 @@
 //! Restricted privileged operations (RP-07 / RP-09).
 //!
-//! The audited in-process executor remains for panel compatibility. Linux also
-//! provides a standalone socket runner with server policy and durable fencing.
-//! Migrating panel routes and deployment permissions belongs to slice #2.
+//! Panel execution dispatch fails closed when a socket runner is required.
 pub mod action;
 pub mod audited;
+pub mod dispatch;
 pub mod runner;
 pub mod validate;
 
 pub use action::{Action, SystemctlVerb};
 pub use audited::{execute_audited, AuditedError};
-pub use runner::{execute, RunnerError, RunnerRequest, RunnerResult};
+pub use dispatch::execute;
+pub use runner::{RunnerError, RunnerRequest, RunnerResult};
 
 #[cfg(target_os = "linux")]
 pub mod host;

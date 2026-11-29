@@ -104,34 +104,13 @@ fn parse_iptables_rules(output: &str) -> Vec<IptablesRule> {
 }
 
 fn runner_error_response(err: privileged::RunnerError) -> HttpResponse {
-    if err.is_rejected() {
-        ResponseStructureError::forbidden(&err.message())
-    } else {
-        HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false,
-            code: 500,
-            message: err.message(),
-        })
-    }
+    err.error_response()
 }
 
 fn audited_error_response(err: AuditedError) -> HttpResponse {
-    if err.is_unavailable() {
-        HttpResponse::ServiceUnavailable().json(ResponseStructureError {
-            success: false,
-            code: 503,
-            message: err.message(),
-        })
-    } else if err.is_rejected() {
-        ResponseStructureError::forbidden(&err.message())
-    } else {
-        HttpResponse::InternalServerError().json(ResponseStructureError {
-            success: false,
-            code: 500,
-            message: err.message(),
-        })
-    }
+    err.error_response()
 }
+
 
 fn result_response(result: privileged::RunnerResult) -> HttpResponse {
     if result.exit_code == Some(0) {
@@ -172,7 +151,12 @@ pub async fn get_firewall_status(user: AuthUser, pool: web::Data<DBPool>) -> Htt
     .await
     {
         Ok(result) => result.exit_code == Some(0),
-        Err(_) => false,
+        Err(err) => {
+            if !matches!(privileged::dispatch::ExecutionMode::from_env(), Ok(privileged::dispatch::ExecutionMode::Local)) {
+                return runner_error_response(err);
+            }
+            false
+        },
     };
 
     let (ufw_available, ufw_active) =
@@ -185,7 +169,12 @@ pub async fn get_firewall_status(user: AuthUser, pool: web::Data<DBPool>) -> Htt
                 (true, Some(active))
             }
             Ok(_) => (true, Some(false)),
-            Err(_) => (false, None),
+            Err(err) => {
+                if !matches!(privileged::dispatch::ExecutionMode::from_env(), Ok(privileged::dispatch::ExecutionMode::Local)) {
+                    return runner_error_response(err);
+                }
+                (false, None)
+            },
         };
 
     HttpResponse::Ok().json(ResponseStructure {

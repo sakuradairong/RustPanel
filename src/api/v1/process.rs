@@ -75,6 +75,9 @@ pub async fn kill_process(user: AuthUser, pool: web::Data<DBPool>, path: web::Pa
     if let Err(err) = rbac::require_perm(pool.get_ref(), &user, PERM_PROCESS_WRITE) {
         return err.error_response();
     }
+    if let Err(err) = crate::privileged::dispatch::guard_legacy("process.kill") {
+        return err.error_response();
+    }
     let pid = path.pid;
 
     match std::process::Command::new("kill")

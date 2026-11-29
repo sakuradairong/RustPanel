@@ -54,6 +54,7 @@ pub enum Outcome {
     Failure,
     Rejected,
     Timeout,
+    Unknown,
 }
 
 impl Outcome {
@@ -63,6 +64,7 @@ impl Outcome {
             Self::Failure => "failure",
             Self::Rejected => "rejected",
             Self::Timeout => "timeout",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -164,6 +166,7 @@ pub fn complete_intent_conn(
             Outcome::Success => "executed",
             Outcome::Failure | Outcome::Timeout => "failed",
             Outcome::Rejected => "rejected",
+            Outcome::Unknown => "unknown",
         };
         sql_query("UPDATE audit_intents SET status = ?1 WHERE id = ?2")
             .bind::<Text, _>(status)
