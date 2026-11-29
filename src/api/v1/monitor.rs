@@ -73,9 +73,14 @@ async fn run_monitor_stream(
     identity: StreamIdentity,
     mut tx: crate::service::sse_stream::Sender,
 ) {
+    let mut changes = crate::service::sessions::subscribe_changes();
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
-        interval.tick().await;
+        tokio::select! {
+            biased;
+            _ = changes.changed() => (),
+            _ = interval.tick() => (),
+        }
         if tx.is_closed() { return; }
         // Re-check the issuing session and current permissions every 2s. DB errors and
         // join failures fail closed (stream ends).
@@ -93,8 +98,7 @@ async fn run_monitor_stream(
             .await
             .unwrap_or(false);
             if !still_ok {
-                let bye = "event: revoked\ndata: {\"message\":\"session revoked\"}\n\n";
-                let _ = tx.send(web::Bytes::from(bye));
+                tx.revoke();
                 return;
             }
         }
@@ -107,6 +111,7 @@ async fn run_monitor_stream(
             Ok(stats) => serde_json::to_string(&stats).unwrap_or_else(|_| String::new()),
             Err(_) => return,
         };
+        if changes.has_changed().unwrap_or(true) { continue; }
         let data = format!("data: {json}\n\n");
         if !tx.send(web::Bytes::from(data)) {
             // Client disconnected; stop producing.

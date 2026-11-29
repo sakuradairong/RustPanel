@@ -51,7 +51,7 @@ fn client_ip(req: &HttpRequest) -> String {
         .to_owned()
 }
 
-fn token_cookie(token: String, secure: bool) -> actix_web::cookie::Cookie<'static> {
+pub(crate) fn token_cookie(token: String, secure: bool) -> actix_web::cookie::Cookie<'static> {
     actix_web::cookie::Cookie::build("token", token)
         .path("/")
         .http_only(true)
@@ -172,6 +172,7 @@ pub async fn logout(user: AuthUser, pool: web::Data<DBPool>) -> Result<HttpRespo
         Ok::<(), CommonError>(())
     })
     .await??;
+    sessions::notify_changes();
     let mut cookie = token_cookie(
         String::new(),
         crate::service::bind_policy::cookie_secure_recommended(&CONF.app.host),

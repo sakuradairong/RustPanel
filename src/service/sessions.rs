@@ -108,25 +108,21 @@ pub fn validate_session(
 pub fn revoke_session(conn: &mut SqliteConnection, jti: &str) -> Result<(), String> {
     let jti_hash = hash_jti(jti);
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    sql_query(
-        "UPDATE sessions SET revoked_at = ?1 WHERE jti_hash = ?2 AND revoked_at IS NULL",
-    )
-    .bind::<Text, _>(&now)
-    .bind::<Text, _>(&jti_hash)
-    .execute(conn)
-    .map_err(|err| format!("Failed to revoke session: {err}"))?;
+    sql_query("UPDATE sessions SET revoked_at = ?1 WHERE jti_hash = ?2 AND revoked_at IS NULL")
+        .bind::<Text, _>(&now)
+        .bind::<Text, _>(&jti_hash)
+        .execute(conn)
+        .map_err(|err| format!("Failed to revoke session: {err}"))?;
     Ok(())
 }
 
 pub fn revoke_all_for_user(conn: &mut SqliteConnection, user_id: i32) -> Result<(), String> {
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    sql_query(
-        "UPDATE sessions SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
-    )
-    .bind::<Text, _>(&now)
-    .bind::<BigInt, _>(i64::from(user_id))
-    .execute(conn)
-    .map_err(|err| format!("Failed to revoke user sessions: {err}"))?;
+    sql_query("UPDATE sessions SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL")
+        .bind::<Text, _>(&now)
+        .bind::<BigInt, _>(i64::from(user_id))
+        .execute(conn)
+        .map_err(|err| format!("Failed to revoke user sessions: {err}"))?;
     Ok(())
 }
 
@@ -232,4 +228,124 @@ mod purge_tests {
         assert!(validate_session(&mut conn, &expired.jti, 1).is_err());
         assert!(validate_session(&mut conn, &live.jti, 1).is_ok());
     }
+}
+
+/// A process-wide wakeup; SQLite remains authoritative. Notify only after commit.
+static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+pub fn subscribe_changes() -> tokio::sync::watch::Receiver<()> {
+    CHANGES.subscribe()
+}
+pub fn notify_changes() {
+    CHANGES.send_replace(());
+}
+
+#[derive(serde::Serialize, diesel::QueryableByName)]
+pub struct SessionMetadata {
+    /// Management identifier: persisted SHA-256 of the JWT jti, never a bearer credential.
+    #[diesel(sql_type = Text)]
+    pub jti: String,
+    #[diesel(sql_type = Text)]
+    pub created_at: String,
+    #[diesel(sql_type = Text)]
+    pub expires_at: String,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    pub current: bool,
+}
+
+pub fn list_active(
+    conn: &mut SqliteConnection,
+    user_id: i32,
+    current_jti: &str,
+) -> Result<Vec<SessionMetadata>, CommonError> {
+    sql_query(
+        "SELECT jti_hash AS jti, issued_at AS created_at, expires_at, jti_hash = ?1 AS current
+        FROM sessions WHERE user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3
+        ORDER BY issued_at DESC, jti_hash",
+    )
+    .bind::<Text, _>(hash_jti(current_jti))
+    .bind::<BigInt, _>(i64::from(user_id))
+    .bind::<Text, _>(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+    .load(conn)
+    .map_err(|_| CommonError::ServiceUnavailable("Session store unavailable".into()))
+}
+
+/// Revalidate under the write transaction to close rotate/revoke/password-reset races.
+fn validate_actor(
+    conn: &mut SqliteConnection,
+    actor: &crate::api::auth::AuthUser,
+) -> Result<(), CommonError> {
+    use crate::models::structure::{rp_users::Users, schema::rp_users};
+    use diesel::prelude::*;
+    validate_session(conn, &actor.jti, actor.id)?;
+    let user = rp_users::table
+        .find(actor.id)
+        .first::<Users>(conn)
+        .map_err(|_| CommonError::ServiceUnavailable("Authentication store unavailable".into()))?;
+    if user.status != 0
+        || user.must_change_password != 0
+        || user.token_version != actor.token_version
+        || actor.expires_at_unix <= chrono::Utc::now().timestamp()
+    {
+        return Err(CommonError::Unauthorized("Invalid credentials".into()));
+    }
+    Ok(())
+}
+
+pub fn revoke_owned(
+    conn: &mut SqliteConnection,
+    actor: &crate::api::auth::AuthUser,
+    id: &str,
+) -> Result<bool, CommonError> {
+    if id.len() != 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Ok(false);
+    }
+    let found = conn.immediate_transaction::<_, CommonError, _>(|conn| {
+        validate_actor(conn, actor)?;
+        let admin = super::rbac::user_has_permission(conn, actor.id, super::rbac::PERM_USER_ADMIN)?;
+        // Ownership belongs in the predicate: missing and other users' rows are indistinguishable.
+        let changed = sql_query(
+            "UPDATE sessions SET revoked_at = ?1 WHERE jti_hash = ?2
+            AND (user_id = ?3 OR ?4) AND revoked_at IS NULL AND expires_at > ?1",
+        )
+        .bind::<Text, _>(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+        .bind::<Text, _>(id)
+        .bind::<BigInt, _>(i64::from(actor.id))
+        .bind::<diesel::sql_types::Bool, _>(admin)
+        .execute(conn)
+        .map_err(|_| CommonError::ServiceUnavailable("Session store unavailable".into()))?;
+        Ok(changed == 1)
+    })?;
+    if found {
+        notify_changes();
+    }
+    Ok(found)
+}
+
+pub fn rotate(
+    conn: &mut SqliteConnection,
+    actor: &crate::api::auth::AuthUser,
+    ttl: i64,
+) -> Result<(SessionRecord, String), CommonError> {
+    let result = conn.immediate_transaction::<_, CommonError, _>(|conn| {
+        validate_actor(conn, actor)?;
+        revoke_session(conn, &actor.jti)
+            .map_err(|_| CommonError::ServiceUnavailable("Session store unavailable".into()))?;
+        let next = create_session(conn, actor.id, ttl, None, None)
+            .map_err(|_| CommonError::ServiceUnavailable("Session store unavailable".into()))?;
+        let token = crate::api::auth::generate_jwt(
+            actor.id,
+            &next.jti,
+            actor.token_version,
+            next.expires_at_unix,
+        )
+        .map_err(|_| CommonError::InternalServerError("Session signing failed".into()))?;
+        Ok((next, token))
+    })?;
+    notify_changes();
+    Ok(result)
 }

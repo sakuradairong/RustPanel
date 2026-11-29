@@ -76,3 +76,5 @@ pub mod metrics;
 
 #[cfg(target_os = "linux")]
 pub mod jobs_stream;
+
+pub mod sessions;

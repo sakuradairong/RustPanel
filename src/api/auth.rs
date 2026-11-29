@@ -11,13 +11,12 @@ use crate::{
     models::{structure::rp_users::SlimUser, user::find_user_by_id},
     service::{
         db::DBPool,
-        global::{CONF, USER_PASSWORD_KEY},
+        global::{CONF, SECURITY_KEYS},
         password::{self, PasswordError},
         sessions,
     },
 };
 use actix_web::{dev::Payload, web, Error, FromRequest, HttpRequest};
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
 
@@ -107,7 +106,8 @@ impl FromRequest for AuthUser {
             .headers()
             .get("Authorization")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value.strip_prefix("Bearer ").unwrap_or(value).to_owned());
+            .map(|value| value.strip_prefix("Bearer ").unwrap_or(value).to_owned())
+            .or_else(|| req.cookie("token").map(|cookie| cookie.value().to_owned()));
         let pool = req.app_data::<web::Data<DBPool>>().cloned();
         let path = req.path().to_string();
         Box::pin(async move {
@@ -192,26 +192,17 @@ pub fn generate_jwt(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as usize)
         .unwrap_or(0);
-    encode(
-        &Header::new(Algorithm::HS256),
-        &Claims {
+    SECURITY_KEYS.as_ref().expect("validated security keys").issue(&Claims {
             sub: user_id.to_string(),
             jti: jti.to_owned(),
             iat: now,
             exp: exp_unix as usize,
             ver: token_version,
-        },
-        &EncodingKey::from_secret(USER_PASSWORD_KEY.as_bytes()),
-    )
+        })
 }
 
 pub(crate) fn decode_jwt(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
-    let key = DecodingKey::from_secret(USER_PASSWORD_KEY.as_bytes());
-    let mut validation = Validation::default();
-    validation.validate_exp = true;
-    validation.algorithms = vec![Algorithm::HS256];
-    let token_data = decode::<Claims>(token, &key, &validation)?;
-    Ok(token_data.claims)
+    SECURITY_KEYS.as_ref().expect("validated security keys").verify(token)
 }
 
 /// Session TTL used when issuing tokens (seconds).

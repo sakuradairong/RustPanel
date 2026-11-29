@@ -13,10 +13,10 @@ use crate::service::conf::Config;
 lazy_static! {
     pub static ref SECURITY_KEYS: Result<super::security::SecurityKeys, String> =
         super::security::SecurityKeys::from_environment();
-    pub static ref USER_PASSWORD_KEY: String = SECURITY_KEYS
+    pub static ref USER_PASSWORD_KEY: zeroize::Zeroizing<String> = SECURITY_KEYS
         .as_ref().expect("Security keys must be validated before serving requests")
         .signing.clone();
-    pub static ref SESSION_KEY: Vec<u8> = SECURITY_KEYS
+    pub static ref SESSION_KEY: zeroize::Zeroizing<Vec<u8>> = SECURITY_KEYS
         .as_ref().expect("Security keys must be validated before serving requests")
         .session.clone();
     /// RP-08 master key (KEK). Missing/invalid values refuse panel startup.

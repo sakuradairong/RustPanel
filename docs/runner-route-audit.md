@@ -1,6 +1,6 @@
-# CP0 切片 #2/#3/#4/#6/#7：API 路由与宿主调用审计（RP-07/12/09/27）
+# CP0 切片 #2/#3/#4/#6/#7/#8：API 路由与宿主调用审计（RP-07/12/09/27）
 
-范围为 `src/api/route.rs::v1()` 注册的全部 106 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
+范围为 `src/api/route.rs::v1()` 注册的全部 109 个 method/path/handler，逐行清单同时存于 [JSON](runner-route-audit.json)。核对命令：`python3 scripts/check-runner-route-audit.py`；该脚本比较实际 scope/resource/route 注册、JSON 和下表的所有列，发现漏项、重复或漂移就失败。集成测试还会逐项通过 Actix 调用 JSON 中 `closed` 的入口（认证管理员、有效 socket 配置及 required 无 socket 两种模式）。权限和副作用列来自源码人工审计；脚本不能证明运行时授权正确或替代 VM 验收。
 
 `AuthUser` 均使用数据库可撤销会话/禁用/token_version/强制改密检查；权限点均在服务端查当前 RBAC。SSE 保留一次性会话绑定票据、配额与流内撤销，Cookie 写请求继续受现有 CSRF 中间件约束。Changes/Jobs 按资源要求 systemd 的 service:write 或 Nginx 的 site:write；包括 GET 查询、reconcile 和 cancel。Nginx discover/adopt 同样要求 site:write，不向 Viewer 增加权限。service 列表和网站/证书旧读取只有认证门禁，尚无细化 read 权限；status 当前沿用 `service:write`，没有虚构新权限。
 
@@ -15,6 +15,9 @@ runner 默认 generation=1，可用 `RP_RUNNER_GENERATION` 指定正整数安装
 | POST | /api/v1/login/sign/{security_dir} | login::sign | public + security_dir + credentials + rate limit + Argon2 quota | no | control | SQLite credentials/sessions; bounded blocking password work | RP-23/session; login compat |
 | GET | /api/v1/login/security_dir | login::get_security_dir | public + security_dir | no | read | config read | RP-23/session; login compat |
 | POST | /api/v1/login/logout | login::logout | AuthUser (own session) | no | control | SQLite credentials/sessions | RP-23/session; login compat |
+| GET | /api/v1/sessions | sessions::list | AuthUser (own active sessions) | no | control | SQLite session metadata; no credentials | — |
+| DELETE | /api/v1/sessions/{jti} | sessions::revoke | AuthUser (own session) or user:admin; cookie CSRF | no | control | SQLite scoped revocation transaction; SSE wakeup after commit | — |
+| POST | /api/v1/sessions/rotate | sessions::rotate | AuthUser (own session); cookie CSRF | no | control | SQLite revoke/create/sign transaction; protected Cookie; SSE wakeup | — |
 | GET | /api/v1/log/list | log::list_logs | log:read | no | read | bounded log roots/dirfd; list metadata | — |
 | GET | /api/v1/log/read | log::read_log | log:read | no | read | bounded log roots/dirfd; list metadata | — |
 | GET | /api/v1/file/list | file::list | file:read | no | read | dirfd managed roots | — |

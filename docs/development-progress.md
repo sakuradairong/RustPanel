@@ -450,3 +450,34 @@ queued → cancelled
 开发中出现并已解决的失败：先由缺失 metrics/Jobs 路由和 CLI 命令建立红灯；跨流错误映射误取 CommonError 默认 status_code 导致 500，改为保持其实际响应状态；短轮询与写入竞争暴露 SQLite 默认无等待，生产连接与集成 fixture 添加有界 busy timeout；原 housekeeping 删除未知结果的断言按新安全契约加强；配置样例末行原无换行导致新增 quotas 注释拼接，修复后 startup/维护锁回归通过；慢连接 permit 改为覆盖 HTTP 缓冲与未结束 blocking 工作。这些开发红灯不计入最终通过数。
 
 **证据边界**：完成本切片准入/背压/指标、Jobs SSE 和控制库 KEK 轮换子集；不新增 Job 历史清理，不宣称完成全部 H.1/RP-39 容量与性能基线。管理员用户管理的既有同步 hash、其他阻塞工作总预算、journal/event 总留存、真实代理/TCP 慢消费者性能、Ubuntu 24.04 跨 UID/断电/磁盘满和 PSS/p95 基线仍待独立验收。KEK 轮换不自动安装 panel/root runner 的新 key 文件，也不改 PG 密码或重部署；原备份需要旧 KEK。恢复演练验证控制数据与业务 secret，不代表 PG 数据卷/roles/globals 或应用一致恢复。未宣布 CP0/CP1 生产准入。
+
+## 2026-11-30 CP0 横向切片 #8：多 kid JWT、会话/Cookie 轮换与离线发布验签（RP-23 / RP-16）
+
+本次在 `feat/cp0-slice7-quotas-sse-kek-rotation` 推进横向项；复用 **schema 11**，迁移 **001–011 完全未改**，无新迁移。`Cargo.toml` / `Cargo.lock` 未改，构建、测试与 Clippy 均使用 `--locked --offline`，没有下载 crate。操作协议和运维示例见 [sessions-and-release-verify.md](sessions-and-release-verify.md)。
+
+### 实现范围
+
+- `SecurityKeys` 支持 `RP_SECRET_KEY[_ID]` + `RP_SECRET_KEY_PREV[_ID]`，默认 kid 为稳定 SHA-256 指纹。PREV 与主密钥/SESSION_KEY 必须独立，两个 kid 必须不同；拒绝长度不足、空白、历史公开默认值、非法 ID 和孤立 PREV_ID。密钥缓冲采用 `Zeroizing`，拒启诊断不输出密钥。
+- 新 JWT 始终带 active kid，固定 HS256；按 header kid 精确选密钥，PREV 仅验签，未知 kid 401，绝不逐把尝试。无 kid 历史令牌只接受当前主密钥，换主密钥后受控拒绝；文档明确先升级/轮换历史令牌和滚动部署的两阶段密钥预置流程。配置启动时加载，不宣称单进程热加载。
+- 新增 `GET /api/v1/sessions`、`DELETE /api/v1/sessions/{jti}`、`POST /api/v1/sessions/rotate`；认证和 Cookie CSRF 保护覆盖三个入口，权限从当前 RBAC 读取。列表仅本人活动会话元数据，不返回凭据。管理 API 的 `jti` 使用 schema 11 已有 `jti_hash`，不增加原始 jti 存储。普通用户删除他人会话与不存在标识统一 404；`user:admin` 可定向撤销其他用户会话。
+- rotate 在短 `BEGIN IMMEDIATE` 中再次核验账户/旧会话/token_version，撤销、创建新会话并签发；失败整体回滚，并发重放仅一次成功。返回新标识、新 token 及 `HttpOnly`/`SameSite=Lax`/`Path=/` Cookie（Secure 沿用绑定策略）、禁止缓存；旧 Cookie/JWT 的后续 API 请求立即 401。认证支持 Cookie fallback，辅助 Actix Cookie 改为 `rp_session` 避免同名冲突。
+- 撤销、轮换和登出在提交后通知 Monitor/Jobs SSE 重新检查数据库，关闭时清空待发送缓冲并保留 `event: revoked`，未使用票据一并失效；跨进程直接改库仍由原有有界轮询发现。
+- `scripts/build-release-manifest.py` 只用 Python 标准库及系统 OpenSSL，稳定排序 JSON/路径，记录 format/schema/runner、文件路径/字节数/SHA-256/类别。输入存在私钥、`.key`、实际 conf.yaml、SQLite 文件及 sidecar、符号链接/硬链接/特殊文件等直接拒绝；支持独立签名或外部 Ed25519 私钥签名并自验。
+- `src/release_manifest.rs` + `rp release verify --manifest --root --pubkey [--sig]` 使用已锁定 OpenSSL 做真实 Ed25519 验签。先验原始 manifest 字节，再严格解析和核对版本；拒绝未知字段/类别、重复路径、算法降级、空/坏签名、越界路径、链接、缺文件、字节/hash 不符和清单外混入文件。复用 dirfd/O_NOFOLLOW 路径边界，流式哈希、有界输入、错误脱敏，CLI 无需 panel 配置/数据库/网络。
+- 路由清单同步为 **109/109**（原 106 + 3）。
+
+### 验证证据
+
+新增 [sessions_rotation_and_release_verify.rs](../tests/sessions_rotation_and_release_verify.rs) **18/18**：真实旧/新 kid 窗口、未知/错 kid/算法/no-kid 策略；默认 ID 稳定性及非法 PREV 拒启；本人活动列表/定向撤销/跨用户不可探测/管理员撤销和即时撤权；Cookie/CSRF/新旧 token；插入失败事务回滚及并发轮换单赢家；Monitor/Jobs 流在小于原轮询间隔内关闭和待用票据拒绝；生成器→真实系统 OpenSSL Ed25519 签名→真实 rp CLI 离线验签；确定性输出、自定义签名路径、单字节/缺文件/错公钥/坏空缺签名、签名后的版本/字段/路径攻击、链接/清单外文件/硬链接、敏感文件和私钥内容拒绝、EC 降级拒绝。
+
+最终命令结果（2026-11-30，宿主机完整实测）：
+
+- `cargo test --locked --offline`（宿主机完整运行）：**264/264 全部通过，0 失败，0 忽略**（保留原有 246 项并新增 18 项）。（注：Codex 初次在受限沙箱内运行曾因 `/proc/self/uid_map` 映射限制导致 `file_bounds::atomic_write_preserves_existing_mode_and_owner` 报 `InvalidInput`，未放宽断言；随后在宿主机完整重跑全部 **264/264** 项通过。）
+- `cargo clippy --locked --offline --all-targets`：退出 0，保留仓库既有警告；新增验签/会话接口/集成测试无新诊断。
+- `python3 scripts/check-runner-route-audit.py`：**109/109 registrations match**。
+- `git diff --check`：通过。
+- `git diff --exit-code -- Cargo.toml Cargo.lock src/repository/sql`：通过，依赖锁和迁移零变更。
+
+开发中修正过测试误用 `/monitor/sse`（实际注册为 `/monitor`）；SSE 终止通道保留既有 revoked 事件并丢弃排队数据，通过原 `sse_tickets` 回归。以上开发中间结果不计入最终通过数。
+
+**证据边界**：完成本切片实现与宿主机完整 264 项回归；仍需跨 UID/真实代理的连续性验收以及发布 CI 的 SBOM、双架构产物和可信公钥分发。确定性 manifest 不等同于可复现编译；验签不执行或安装产物，不宣布 CP0/CP1 生产准入。

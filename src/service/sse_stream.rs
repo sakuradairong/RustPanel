@@ -11,20 +11,31 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+enum Termination {
+    Overflow,
+    Revoked,
+}
+
 pub struct Sender {
     tx: mpsc::Sender<Bytes>,
-    overflow: Option<oneshot::Sender<()>>,
+    overflow: Option<oneshot::Sender<Termination>>,
     runtime: Arc<Runtime>,
     permit: Arc<SsePermit>,
 }
 impl Sender {
+    /// Close immediately and discard queued data once revocation is observed.
+    pub fn revoke(&mut self) {
+        if let Some(signal) = self.overflow.take() {
+            let _ = signal.send(Termination::Revoked);
+        }
+    }
     pub fn send(&mut self, value: impl Into<Bytes>) -> bool {
         match self.tx.try_send(value.into()) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 limits::increment(&self.runtime.metrics.sse_dropped_total);
                 if let Some(signal) = self.overflow.take() {
-                    let _ = signal.send(());
+                    let _ = signal.send(Termination::Overflow);
                 }
                 false
             }
@@ -41,21 +52,31 @@ impl Sender {
 }
 struct Channel {
     rx: mpsc::Receiver<Bytes>,
-    overflow: oneshot::Receiver<()>,
+    overflow: oneshot::Receiver<Termination>,
     overflow_closed: bool,
+    ended: bool,
     task: tokio::task::AbortHandle,
     permit: Option<Arc<SsePermit>>,
 }
 impl Stream for Channel {
     type Item = Result<Bytes, actix_web::Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
         if !self.overflow_closed {
             match Pin::new(&mut self.overflow).poll(cx) {
-                Poll::Ready(Ok(())) => {
+                Poll::Ready(Ok(reason)) => {
                     self.rx.close();
                     while self.rx.try_recv().is_ok() {}
                     self.permit.take();
-                    return Poll::Ready(None);
+                    self.ended = true;
+                    return Poll::Ready(match reason {
+                        Termination::Revoked => {
+                            Some(Ok(Bytes::from_static(b"event: revoked\ndata: {}\n\n")))
+                        }
+                        Termination::Overflow => None,
+                    });
                 }
                 Poll::Ready(Err(_)) => self.overflow_closed = true,
                 Poll::Pending => (),
@@ -98,6 +119,7 @@ where
             rx,
             overflow: signal,
             overflow_closed: false,
+            ended: false,
             task: task.abort_handle(),
             permit: Some(permit),
         }))

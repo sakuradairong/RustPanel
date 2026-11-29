@@ -31,6 +31,36 @@
   },
   {
     "method": "GET",
+    "path": "/api/v1/sessions",
+    "handler": "sessions::list",
+    "permission": "AuthUser (own active sessions)",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite session metadata; no credentials",
+    "next_slice": "—"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/sessions/{jti}",
+    "handler": "sessions::revoke",
+    "permission": "AuthUser (own session) or user:admin; cookie CSRF",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite scoped revocation transaction; SSE wakeup after commit",
+    "next_slice": "—"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/sessions/rotate",
+    "handler": "sessions::rotate",
+    "permission": "AuthUser (own session); cookie CSRF",
+    "host_write": "no",
+    "runner_mode": "control",
+    "legacy_path": "SQLite revoke/create/sign transaction; protected Cookie; SSE wakeup",
+    "next_slice": "—"
+  },
+  {
+    "method": "GET",
     "path": "/api/v1/log/list",
     "handler": "log::list_logs",
     "permission": "log:read",

@@ -113,10 +113,15 @@ async fn produce(
     runtime: Arc<limits::Runtime>,
     mut tx: sse_stream::Sender,
 ) {
+    let mut changes = crate::service::sessions::subscribe_changes();
     let mut timer = tokio::time::interval(Duration::from_millis(runtime.quotas.sse_poll_ms));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        timer.tick().await;
+        tokio::select! {
+            biased;
+            _ = changes.changed() => (),
+            _ = timer.tick() => (),
+        }
         if tx.is_closed() {
             return;
         }
@@ -135,10 +140,11 @@ async fn produce(
         let events = match read {
             Ok(Ok(v)) => v,
             _ => {
-                tx.send("event: revoked\ndata: {}\n\n");
+                tx.revoke();
                 return;
             }
         };
+        if changes.has_changed().unwrap_or(true) { continue; }
         if events.is_empty() && !tx.send(": heartbeat\n\n") {
             return;
         }

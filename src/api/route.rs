@@ -24,6 +24,13 @@ pub fn v1() -> actix_web::Scope {
                     response
                 }
             })
+            .service(
+                web::scope("/sessions")
+                    .wrap(crate::api::csrf::CsrfProtect)
+                    .route("", web::get().to(v1::sessions::list))
+                    .route("/rotate", web::post().to(v1::sessions::rotate))
+                    .route("/{jti}", web::delete().to(v1::sessions::revoke)),
+            )
             //.wrap(middleware::Auth)
             .service(
                 web::scope("/login")

@@ -35,3 +35,6 @@ pub mod changes;
 pub mod compose;
 
 pub mod limits;
+
+#[cfg(target_os = "linux")]
+pub mod release_manifest;

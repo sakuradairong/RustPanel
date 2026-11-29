@@ -9,13 +9,14 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
     };
     let mut args = std::env::args_os().skip(1);
     let command = args.next().ok_or("missing command; use rp --help")?;
-    let action = if command == "backup" || command == "secrets" {
+    let action = if command == "backup" || command == "secrets" || command == "release" {
         args.next().ok_or("missing action")?
     } else {
         command.clone()
     };
     let allowed: &[&str] = match (command.to_str(), action.to_str()) {
         (Some("status"), _) => &["--db"],
+        (Some("release"), Some("verify")) => &["--manifest", "--root", "--pubkey", "--sig"],
         (Some("secrets"), Some("rotate-kek")) => &[
             "--db",
             "--old-kek",
@@ -62,6 +63,14 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
     };
     let optional = |name: &str| flags.get(name).map(Path::new);
     match (command.to_str(), action.to_str()) {
+        (Some("release"), Some("verify")) => {
+            Ok(serde_json::to_value(rust_panel::release_manifest::verify(
+                required("--manifest")?,
+                required("--root")?,
+                required("--pubkey")?,
+                optional("--sig"),
+            )?)?)
+        }
         (Some("secrets"), Some("rotate-kek")) => {
             let id = |name: &str| -> backup::Result<&str> {
                 flags
@@ -147,7 +156,7 @@ fn run() -> rust_panel::backup::Result<serde_json::Value> {
 }
 fn main() {
     if std::env::args_os().any(|a| a == "--help" || a == "-h") {
-        println!("rp secrets rotate-kek --db PATH --old-kek PATH --old-key-id ID --new-kek PATH --new-key-id ID [--dry-run]\nKEY arguments are protected 0600 files, never inline key material. Stop panel/workers and finish/reconcile jobs first.\nrp status [--db PATH]\nrp backup create --db PATH --out NEW_DIR [--sites-dir DIR] [--key-id ID]\nrp backup check --backup DIR [--expected-schema N]\nrp backup restore-drill --backup DIR --target NEW_ISOLATED_DIR [--kek-file PATH]\nrp restore --backup DIR --db TARGET_DB [--runner-journal DIR] [--kek-file PATH]\n\nAll operations are offline; JSON on stdout, JSON errors on stderr. Restore requires local root, stopped panel/workers and runner, and a verified journal. The default journal is /var/lib/rustpanel-runner (rp-runner default); pass the installed journal path explicitly when different. KEK is never read from environment or exported. Restore replaces only the control database; configuration snapshots are recovered by restore-drill for reviewed deployment.");
+        println!("rp release verify --manifest PATH --root DIR --pubkey PEM [--sig PATH]\nDetached Ed25519 signature defaults to MANIFEST.sig; public key must be independently trusted.\nrp secrets rotate-kek --db PATH --old-kek PATH --old-key-id ID --new-kek PATH --new-key-id ID [--dry-run]\nKEY arguments are protected 0600 files, never inline key material. Stop panel/workers and finish/reconcile jobs first.\nrp status [--db PATH]\nrp backup create --db PATH --out NEW_DIR [--sites-dir DIR] [--key-id ID]\nrp backup check --backup DIR [--expected-schema N]\nrp backup restore-drill --backup DIR --target NEW_ISOLATED_DIR [--kek-file PATH]\nrp restore --backup DIR --db TARGET_DB [--runner-journal DIR] [--kek-file PATH]\n\nAll operations are offline; JSON on stdout, JSON errors on stderr. Restore requires local root, stopped panel/workers and runner, and a verified journal. The default journal is /var/lib/rustpanel-runner (rp-runner default); pass the installed journal path explicitly when different. KEK is never read from environment or exported. Restore replaces only the control database; configuration snapshots are recovered by restore-drill for reviewed deployment.");
         return;
     }
     #[cfg(target_os = "linux")]

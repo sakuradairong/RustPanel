@@ -195,7 +195,7 @@ async fn main() -> std::io::Result<()> {
                     Key::from(&SESSION_KEY[..]),
                 )
                 .session_lifecycle(PersistentSession::default().session_ttl(Duration::hours(CONF.app.session_ttl)))
-                .cookie_name(String::from("token"))
+                .cookie_name(String::from("rp_session"))
                 .cookie_secure(cookie_secure)
                 .cookie_http_only(true)
                 .cookie_same_site(SameSite::Lax)
